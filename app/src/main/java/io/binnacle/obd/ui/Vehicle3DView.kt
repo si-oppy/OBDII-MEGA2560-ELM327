@@ -179,9 +179,9 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
-        // Crisp retro isometric pixel resolution (~168px wide)
-        bufW = 168
-        bufH = (bufW * h / w).coerceIn(96, 150)
+        // Crisp chunky retro isometric pixel resolution (~140px wide)
+        bufW = 140
+        bufH = (bufW * h / w).coerceIn(84, 130)
         sceneBmp?.recycle(); vehBmp?.recycle()
         sceneBmp = Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ARGB_8888)
         sceneCanvas = Canvas(sceneBmp!!)
@@ -242,9 +242,9 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         val uy = rz * fx - rx * fz
         val uz = rx * fy - ry * fx
 
-        val isoScale = min(bufW.toFloat(), bufH * 1.45f) * 0.165f
+        val isoScale = min(bufW.toFloat(), bufH * 1.45f) * 0.178f
         val bcx = bufW * 0.50f
-        val bcy = bufH * 0.55f
+        val bcy = bufH * 0.57f
 
         fun isoProject(p: V3): Triple<Float, Float, Float> {
             val dx = p.x - camX; val dy = p.y - camY; val dz = p.z - camZ
@@ -585,113 +585,113 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             addBoxTransformed(x0, y0, z0, x1, y1, z1, col, unlit, ::xf)
         }
 
-        // 1. Undercarriage, Sahara side steps & exhaust
-        addBodyBox(-0.76f, 0.38f, -1.92f, 0.76f, 0.52f, 2.02f, trim)
-        addBodyBox(-0.96f, 0.36f, -0.92f, -0.78f, 0.43f, 0.85f, trim)
-        addBodyBox(0.78f, 0.36f, -0.92f, 0.96f, 0.43f, 0.85f, trim)
-        addBodyBox(-0.68f, 0.31f, -2.08f, -0.56f, 0.39f, -1.78f, 0xFF525862.toInt())
+        // 1. Undercarriage, chunky Sahara side steps & exhaust
+        addBodyBox(-0.78f, 0.40f, -1.94f, 0.78f, 0.56f, 2.04f, trim)
+        addBodyBox(-1.02f, 0.38f, -0.92f, -0.78f, 0.48f, 0.86f, trim)
+        addBodyBox(0.78f, 0.38f, -0.92f, 1.02f, 0.48f, 0.86f, trim)
+        addBodyBox(-0.70f, 0.32f, -2.14f, -0.54f, 0.42f, -1.78f, 0xFF5A626D.toInt())
 
-        // 2. Tapered Jeep Hood + Cowl
-        addFrustum(frontX = 0.68f, backX = 0.82f, y0 = 0.52f, y1 = 1.12f, zFront = 2.04f, zBack = 0.82f, col = body, xf = ::xf)
-        addBodyBox(-0.42f, 1.12f, 0.92f, 0.42f, 1.16f, 1.92f, body)
-        addBodyBox(-0.76f, 1.11f, 0.72f, 0.76f, 1.15f, 0.84f, trim)
+        // 2. Bold Tapered Jeep Hood + Power Bulge + Cowl
+        addFrustum(frontX = 0.72f, backX = 0.86f, y0 = 0.54f, y1 = 1.18f, zFront = 2.06f, zBack = 0.80f, col = body, xf = ::xf)
+        addBodyBox(-0.46f, 1.18f, 0.90f, 0.46f, 1.24f, 1.94f, body)
+        addBodyBox(-0.82f, 1.16f, 0.70f, 0.82f, 1.22f, 0.84f, trim)
         if (coolantC > 108.0) {
-            addBodyBox(-0.55f, 0.50f, 1.25f, 0.55f, 0.54f, 1.95f, 0xFFFF3B30.toInt(), unlit = true)
+            addBodyBox(-0.58f, 0.52f, 1.25f, 0.58f, 0.58f, 1.98f, 0xFFFF3B30.toInt(), unlit = true)
         }
 
-        // 3. Iconic 7-Slot Front Grille + Round Headlights + Amber Turn Signals
-        addBodyBox(-0.69f, 0.55f, 2.03f, 0.69f, 1.10f, 2.08f, body)
+        // 3. Iconic Bold 7-Slot Front Grille + Big Round Headlights + Amber Turn Signals
+        addBodyBox(-0.74f, 0.56f, 2.04f, 0.74f, 1.17f, 2.10f, body)
         for (s in -3..3) {
-            val sx = s * 0.105f
-            addBodyBox(sx - 0.028f, 0.64f, 2.075f, sx + 0.028f, 1.03f, 2.095f, 0xFF0C0E12.toInt(), unlit = true)
+            val sx = s * 0.115f
+            addBodyBox(sx - 0.036f, 0.65f, 2.09f, sx + 0.036f, 1.09f, 2.12f, 0xFF0B0D11.toInt(), unlit = true)
         }
         val hlCol = when {
             highBeamsOn -> 0xFFFFFFFF.toInt()
             headlightsOn -> 0xFFFFF2C4.toInt()
-            else -> 0xFF96A2B0.toInt()
+            else -> 0xFFA2AEBC.toInt()
         }
-        for (sx in floatArrayOf(-0.52f, 0.52f)) {
-            addOctagonZ(sx, 0.89f, 2.088f, 0.118f, trim, unlit = false, xf = ::xf)
-            addOctagonZ(sx, 0.89f, 2.096f, 0.094f, hlCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+        for (sx in floatArrayOf(-0.55f, 0.55f)) {
+            addOctagonZ(sx, 0.93f, 2.11f, 0.145f, trim, unlit = false, xf = ::xf)
+            addOctagonZ(sx, 0.93f, 2.12f, 0.115f, hlCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
             val isBlink = if (sx < 0) leftBlink else rightBlink
-            val turnCol = if (isBlink) 0xFFFFB000.toInt() else 0xFF995A10.toInt()
-            addOctagonZ(sx, 0.67f, 2.094f, 0.055f, turnCol, unlit = isBlink, xf = ::xf)
+            val turnCol = if (isBlink) 0xFFFFB800.toInt() else 0xFFA66010.toInt()
+            addOctagonZ(sx, 0.69f, 2.115f, 0.068f, turnCol, unlit = isBlink, xf = ::xf)
         }
 
-        // 4. Front Bumper with Tow Hooks & Fog Lights
-        addBodyBox(-0.92f, 0.40f, 2.06f, 0.92f, 0.58f, 2.27f, trim)
-        addBodyBox(-0.32f, 0.57f, 2.12f, -0.22f, 0.64f, 2.22f, 0xFF424852.toInt())
-        addBodyBox(0.22f, 0.57f, 2.12f, 0.32f, 0.64f, 2.22f, 0xFF424852.toInt())
-        val fogCol = if (headlightsOn || highBeamsOn) 0xFFFFE7A3.toInt() else 0xFF5A636E.toInt()
-        addOctagonZ(-0.56f, 0.49f, 2.278f, 0.055f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
-        addOctagonZ(0.56f, 0.49f, 2.278f, 0.055f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+        // 4. Chunky Front Bumper with Tow Hooks & Fog Lights
+        addBodyBox(-0.98f, 0.40f, 2.08f, 0.98f, 0.62f, 2.34f, trim)
+        addBodyBox(-0.36f, 0.61f, 2.14f, -0.22f, 0.70f, 2.28f, 0xFF565E6A.toInt())
+        addBodyBox(0.22f, 0.61f, 2.14f, 0.36f, 0.70f, 2.28f, 0xFF565E6A.toInt())
+        val fogCol = if (headlightsOn || highBeamsOn) 0xFFFFE7A3.toInt() else 0xFF646E7A.toInt()
+        addOctagonZ(-0.60f, 0.51f, 2.35f, 0.068f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+        addOctagonZ(0.60f, 0.51f, 2.35f, 0.068f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
 
-        // 5. Trapezoidal Wrangler Fender Flares
+        // 5. Chunky Black Trapezoidal Wrangler Fender Flares
         for (side in floatArrayOf(-1f, 1f)) {
-            val xIn = side * 0.72f; val xOut = side * 1.03f
-            addFenderFlare(xIn, xOut, zCenter = 1.42f, halfW = 0.50f, yTop = 0.96f, yBot = 0.56f, col = fender, xf = ::xf)
-            addFenderFlare(xIn, xOut, zCenter = -1.35f, halfW = 0.48f, yTop = 0.98f, yBot = 0.56f, col = fender, xf = ::xf)
+            val xIn = side * 0.74f; val xOut = side * 1.12f
+            addFenderFlare(xIn, xOut, zCenter = 1.42f, halfW = 0.56f, yTop = 1.04f, yBot = 0.58f, col = fender, xf = ::xf)
+            addFenderFlare(xIn, xOut, zCenter = -1.35f, halfW = 0.54f, yTop = 1.06f, yBot = 0.58f, col = fender, xf = ::xf)
         }
 
         // 6. Interior Tub, Dash, Steering Wheel, Seats & Sport Roll Bar
-        addBodyBox(-0.78f, 0.50f, -1.84f, 0.78f, 0.58f, 0.80f, interior)
-        addBodyBox(-0.76f, 0.82f, 0.46f, 0.76f, 1.08f, 0.80f, 0xFF1F232A.toInt())
-        addOctagonZ(-0.40f, 1.02f, 0.43f, 0.14f, 0xFF0E1014.toInt(), unlit = false, xf = ::xf)
+        addBodyBox(-0.80f, 0.52f, -1.86f, 0.80f, 0.62f, 0.80f, interior)
+        addBodyBox(-0.78f, 0.84f, 0.44f, 0.78f, 1.14f, 0.80f, 0xFF1F232A.toInt())
+        addOctagonZ(-0.42f, 1.06f, 0.41f, 0.16f, 0xFF0E1014.toInt(), unlit = false, xf = ::xf)
         for (sx in floatArrayOf(-0.40f, 0.40f)) {
-            addBodyBox(sx - 0.21f, 0.60f, -0.05f, sx + 0.21f, 0.72f, 0.34f, seat)
-            addBodyBox(sx - 0.20f, 0.72f, -0.08f, sx + 0.20f, 1.28f, 0.04f, seat)
+            addBodyBox(sx - 0.22f, 0.62f, -0.06f, sx + 0.22f, 0.76f, 0.34f, seat)
+            addBodyBox(sx - 0.21f, 0.76f, -0.10f, sx + 0.21f, 1.34f, 0.04f, seat)
         }
-        addBodyBox(-0.68f, 0.62f, -1.05f, 0.68f, 0.74f, -0.62f, seat)
-        addBodyBox(-0.68f, 0.74f, -1.12f, 0.68f, 1.24f, -0.98f, seat)
-        addBodyBox(-0.76f, 1.12f, -0.14f, -0.68f, 1.74f, -0.06f, trim)
-        addBodyBox(0.68f, 1.12f, -0.14f, 0.76f, 1.74f, -0.06f, trim)
-        addBodyBox(-0.76f, 1.68f, -0.14f, 0.76f, 1.75f, -0.06f, trim)
+        addBodyBox(-0.70f, 0.64f, -1.06f, 0.70f, 0.78f, -0.62f, seat)
+        addBodyBox(-0.70f, 0.78f, -1.14f, 0.70f, 1.30f, -0.98f, seat)
+        addBodyBox(-0.80f, 1.16f, -0.16f, -0.70f, 1.80f, -0.04f, trim)
+        addBodyBox(0.70f, 1.16f, -0.16f, 0.80f, 1.80f, -0.04f, trim)
+        addBodyBox(-0.80f, 1.72f, -0.16f, 0.80f, 1.82f, -0.04f, trim)
 
-        // 7. Rear Quarters, Rocker Sills & B-Pillars
-        addBodyBox(-0.85f, 0.52f, -1.86f, -0.76f, 1.14f, -0.92f, body)
-        addBodyBox(0.76f, 0.52f, -1.86f, 0.85f, 1.14f, -0.92f, body)
-        addBodyBox(-0.85f, 0.50f, -0.92f, -0.77f, 0.60f, 0.82f, body)
-        addBodyBox(0.77f, 0.50f, -0.92f, 0.85f, 0.60f, 0.82f, body)
-        addBodyBox(-0.85f, 0.60f, -0.10f, -0.78f, 1.80f, -0.02f, trim)
-        addBodyBox(0.78f, 0.60f, -0.10f, 0.85f, 1.80f, -0.02f, trim)
+        // 7. Rear Quarters, Rocker Sills & Thicker B-Pillars
+        addBodyBox(-0.88f, 0.54f, -1.88f, -0.76f, 1.18f, -0.90f, body)
+        addBodyBox(0.76f, 0.54f, -1.88f, 0.88f, 1.18f, -0.90f, body)
+        addBodyBox(-0.88f, 0.52f, -0.90f, -0.76f, 0.64f, 0.82f, body)
+        addBodyBox(0.76f, 0.52f, -0.90f, 0.88f, 0.64f, 0.82f, body)
+        addBodyBox(-0.88f, 0.64f, -0.12f, -0.78f, 1.86f, 0.00f, trim)
+        addBodyBox(0.78f, 0.64f, -0.12f, 0.88f, 1.86f, 0.00f, trim)
 
-        // 8. Upright Windshield + Freedom Top Hardtop Roof
-        addSlantedWindshield(0.82f, 1.12f, 1.81f, 0.82f, 0.54f, body, glass, ::xf)
-        addBodyBox(-0.83f, 1.77f, -1.82f, 0.83f, 1.85f, 0.56f, roof)
-        addBodyBox(-0.84f, 1.72f, -0.92f, -0.76f, 1.82f, 0.56f, roof)
-        addBodyBox(0.76f, 1.72f, -0.92f, 0.84f, 1.82f, 0.56f, roof)
-        addBodyBox(-0.84f, 1.14f, -1.84f, -0.77f, 1.78f, -1.66f, roof)
-        addBodyBox(-0.84f, 1.14f, -1.04f, -0.77f, 1.78f, -0.92f, roof)
-        addBodyBox(-0.82f, 1.18f, -1.68f, -0.78f, 1.73f, -1.02f, glass)
-        addBodyBox(0.77f, 1.14f, -1.84f, 0.84f, 1.78f, -1.66f, roof)
-        addBodyBox(0.77f, 1.14f, -1.04f, 0.84f, 1.78f, -0.92f, roof)
-        addBodyBox(0.78f, 1.18f, -1.68f, 0.82f, 1.73f, -1.02f, glass)
+        // 8. Upright Windshield + Boxy Matte-Black Freedom Top Hardtop Roof
+        addSlantedWindshield(0.86f, 1.16f, 1.88f, 0.82f, 0.50f, body, glass, ::xf)
+        addBodyBox(-0.88f, 1.80f, -1.86f, 0.88f, 1.94f, 0.54f, roof)
+        addBodyBox(-0.88f, 1.74f, -0.92f, -0.76f, 1.86f, 0.54f, roof)
+        addBodyBox(0.76f, 1.74f, -0.92f, 0.88f, 1.86f, 0.54f, roof)
+        addBodyBox(-0.88f, 1.18f, -1.88f, -0.76f, 1.84f, -1.64f, roof)
+        addBodyBox(-0.88f, 1.18f, -1.06f, -0.76f, 1.84f, -0.90f, roof)
+        addBodyBox(-0.85f, 1.22f, -1.66f, -0.78f, 1.78f, -1.04f, glass)
+        addBodyBox(0.76f, 1.18f, -1.88f, 0.88f, 1.84f, -1.64f, roof)
+        addBodyBox(0.76f, 1.18f, -1.06f, 0.88f, 1.84f, -0.90f, roof)
+        addBodyBox(0.78f, 1.22f, -1.66f, 0.85f, 1.78f, -1.04f, glass)
 
-        // 9. Articulated Doors (FL, FR, RL, RR) & Rear Swing-Gate + Spare Tire
-        buildDoor(-0.85f, 0.78f, 0.82f, animFL, true, true, body, glass, trim, ::xf)
-        buildDoor(0.85f, 0.78f, 0.82f, -animFR, false, true, body, glass, trim, ::xf)
-        buildDoor(-0.85f, -0.10f, 0.80f, animRL, true, false, body, glass, trim, ::xf)
-        buildDoor(0.85f, -0.10f, 0.80f, -animRR, false, false, body, glass, trim, ::xf)
+        // 9. Articulated Doors (FL, FR, RL, RR) & Rear Swing-Gate + Meaty Spare Tire
+        buildDoor(-0.88f, 0.78f, 0.82f, animFL, true, true, body, glass, trim, ::xf)
+        buildDoor(0.88f, 0.78f, 0.82f, -animFR, false, true, body, glass, trim, ::xf)
+        buildDoor(-0.88f, -0.10f, 0.80f, animRL, true, false, body, glass, trim, ::xf)
+        buildDoor(0.88f, -0.10f, 0.80f, -animRR, false, false, body, glass, trim, ::xf)
         buildTailgate(-animGate, body, roof, glass, trim, ::xf)
 
-        // 10. Rear Bumper & Rectangular JK Taillights
-        addBodyBox(-0.92f, 0.40f, -2.06f, 0.92f, 0.56f, -1.84f, trim)
+        // 10. Chunky Rear Bumper & Bold Rectangular JK Taillights
+        addBodyBox(-0.98f, 0.40f, -2.12f, 0.98f, 0.60f, -1.86f, trim)
         val tailCol = when {
             braking -> 0xFFFF2424.toInt()
             headlightsOn || highBeamsOn -> 0xFFCC1E1E.toInt()
-            else -> 0xFF6E1616.toInt()
+            else -> 0xFF7A1919.toInt()
         }
         val tailUnlit = braking || headlightsOn || highBeamsOn
-        addBodyBox(-0.88f, 0.62f, -1.91f, -0.78f, 0.90f, -1.82f, tailCol, unlit = tailUnlit)
-        addBodyBox(0.78f, 0.62f, -1.91f, 0.88f, 0.90f, -1.82f, tailCol, unlit = tailUnlit)
-        if (leftBlink) addBodyBox(-0.89f, 0.58f, -1.92f, -0.78f, 0.65f, -1.83f, 0xFFFFB000.toInt(), unlit = true)
-        if (rightBlink) addBodyBox(0.78f, 0.58f, -1.92f, 0.89f, 0.65f, -1.83f, 0xFFFFB000.toInt(), unlit = true)
+        addBodyBox(-0.93f, 0.64f, -1.96f, -0.79f, 0.96f, -1.84f, tailCol, unlit = tailUnlit)
+        addBodyBox(0.79f, 0.64f, -1.96f, 0.93f, 0.96f, -1.84f, tailCol, unlit = tailUnlit)
+        if (leftBlink) addBodyBox(-0.94f, 0.60f, -1.97f, -0.79f, 0.70f, -1.85f, 0xFFFFB800.toInt(), unlit = true)
+        if (rightBlink) addBodyBox(0.79f, 0.60f, -1.97f, 0.94f, 0.70f, -1.85f, 0xFFFFB800.toInt(), unlit = true)
 
-        // 11. 4 Spinning Off-Road Wheels
-        buildWheel(-0.88f, 0.41f, 1.42f, 0.41f, 0.28f, wheelSteer, wheelSpin)
-        buildWheel(0.88f, 0.41f, 1.42f, 0.41f, 0.28f, wheelSteer, wheelSpin)
-        buildWheel(-0.88f, 0.41f, -1.35f, 0.41f, 0.28f, 0f, wheelSpin)
-        buildWheel(0.88f, 0.41f, -1.35f, 0.41f, 0.28f, 0f, wheelSpin)
+        // 11. 4 Chunky Spinning Mud-Terrain Off-Road Wheels
+        buildWheel(-0.92f, 0.45f, 1.42f, 0.45f, 0.36f, wheelSteer, wheelSpin)
+        buildWheel(0.92f, 0.45f, 1.42f, 0.45f, 0.36f, wheelSteer, wheelSpin)
+        buildWheel(-0.92f, 0.45f, -1.35f, 0.45f, 0.36f, 0f, wheelSpin)
+        buildWheel(0.92f, 0.45f, -1.35f, 0.45f, 0.36f, 0f, wheelSpin)
     }
 
     private fun buildGenericSuv(bodyYOff: Float, nowNs: Long) {
@@ -744,23 +744,23 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             return xf(V3(hingeX + rx, ly, hingeZ + rz))
         }
         val x0 = min(0f, thick); val x1 = max(0f, thick)
-        addBoxTransformed(x0, 0.60f, -length, x1, 1.14f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
-        addBoxTransformed(x0, 1.14f, -length, x1, 1.72f, -length + 0.06f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
-        addBoxTransformed(x0, 1.14f, -0.06f, x1, 1.72f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
-        addBoxTransformed(x0, 1.66f, -length, x1, 1.73f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 0.62f, -length, x1, 1.18f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.18f, -length, x1, 1.78f, -length + 0.08f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.18f, -0.08f, x1, 1.78f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.72f, -length, x1, 1.80f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
         val gx = thick * 0.5f
         vehicleFaces.add(Face(arrayOf(
-            dxf(gx, 1.16f, -0.06f), dxf(gx, 1.16f, -length + 0.06f),
-            dxf(gx, 1.66f, -length + 0.06f), dxf(gx, 1.66f, -0.06f)
-        ), glassCol, alpha = 210))
-        val outX = if (isLeft) -0.025f else 0.025f
-        addBoxTransformed(min(0f, outX), 1.00f, -length + 0.10f, max(0f, outX), 1.06f, -length + 0.24f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
-        addBoxTransformed(min(0f, outX), 0.72f, -0.10f, max(0f, outX), 0.78f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
-        addBoxTransformed(min(0f, outX), 1.02f, -0.10f, max(0f, outX), 1.08f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+            dxf(gx, 1.20f, -0.08f), dxf(gx, 1.20f, -length + 0.08f),
+            dxf(gx, 1.72f, -length + 0.08f), dxf(gx, 1.72f, -0.08f)
+        ), glassCol, alpha = 215))
+        val outX = if (isLeft) -0.035f else 0.035f
+        addBoxTransformed(min(0f, outX), 1.02f, -length + 0.10f, max(0f, outX), 1.10f, -length + 0.26f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(min(0f, outX), 0.74f, -0.12f, max(0f, outX), 0.82f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(min(0f, outX), 1.04f, -0.12f, max(0f, outX), 1.12f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
         if (hasMirror) {
-            val mx0 = if (isLeft) -0.22f else 0.04f
-            val mx1 = if (isLeft) -0.04f else 0.22f
-            addBoxTransformed(mx0, 1.16f, -0.20f, mx1, 1.32f, -0.08f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+            val mx0 = if (isLeft) -0.26f else 0.04f
+            val mx1 = if (isLeft) -0.04f else 0.26f
+            addBoxTransformed(mx0, 1.20f, -0.22f, mx1, 1.38f, -0.06f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
         }
     }
 
@@ -772,14 +772,14 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             val rz = -lx * sa + lz * ca
             return xf(V3(hingeX + rx, ly, hingeZ + rz))
         }
-        addBoxTransformed(-1.52f, 0.56f, -0.06f, 0f, 1.16f, 0f, bodyCol, false) { p -> txf(p.x, p.y, p.z) }
-        addBoxTransformed(-1.52f, 1.16f, -0.05f, 0f, 1.76f, 0f, roofCol, false) { p -> txf(p.x, p.y, p.z) }
+        addBoxTransformed(-1.56f, 0.58f, -0.08f, 0f, 1.20f, 0f, bodyCol, false) { p -> txf(p.x, p.y, p.z) }
+        addBoxTransformed(-1.56f, 1.20f, -0.07f, 0f, 1.82f, 0f, roofCol, false) { p -> txf(p.x, p.y, p.z) }
         vehicleFaces.add(Face(arrayOf(
-            txf(-1.40f, 1.22f, -0.06f), txf(-0.12f, 1.22f, -0.06f),
-            txf(-0.12f, 1.70f, -0.06f), txf(-1.40f, 1.70f, -0.06f)
+            txf(-1.42f, 1.26f, -0.08f), txf(-0.14f, 1.26f, -0.08f),
+            txf(-0.14f, 1.76f, -0.08f), txf(-1.42f, 1.76f, -0.08f)
         ), glassCol, alpha = 220))
-        val spX = -0.76f; val spY = 1.00f; val spZ0 = -0.06f; val spZ1 = -0.34f
-        val segs = 10; val r = 0.39f; val rimR = 0.21f
+        val spX = -0.78f; val spY = 1.04f; val spZ0 = -0.08f; val spZ1 = -0.42f
+        val segs = 10; val r = 0.43f; val rimR = 0.23f
         val tireCol = 0xFF17191D.toInt(); val rimCol = 0xFF9AA3AE.toInt()
         for (i in 0 until segs) {
             val a0 = (i * 2 * PI / segs).toFloat()

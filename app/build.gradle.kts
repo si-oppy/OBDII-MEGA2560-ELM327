@@ -15,11 +15,22 @@ android {
         versionName = (project.findProperty("appVersionName") as String?) ?: "2.0.0"
     }
 
+    signingConfigs {
+        create("omnifarious") {
+            storeFile = file("omnifarious.keystore")
+            storePassword = "REMOVED"
+            keyAlias = "omnifarious"
+            keyPassword = "REMOVED"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("omnifarious")
+        }
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so CI artifacts install directly; swap in a real keystore for store releases.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("omnifarious")
         }
     }
     compileOptions {
