@@ -26,19 +26,27 @@ class GaugeView(ctx: Context) : View(ctx) {
     private val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.TEXT; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.DIM; textAlign = Paint.Align.CENTER }
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = C.CARD }
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * d; color = C.LINE }
     private val rect = RectF()
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = if (style == Style.DIAL) (w * 0.86f).toInt() else (w * 0.55f).toInt()
+        val h = if (style == Style.DIAL) {
+            min((w * 0.84f).toInt(), (240 * d).toInt()).coerceAtLeast((110 * d).toInt())
+        } else {
+            (w * 0.56f).toInt().coerceIn((96 * d).toInt(), (150 * d).toInt())
+        }
         setMeasuredDimension(w, h)
     }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        rect.set(0f, 0f, w, h)
+        rect.set(0.5f * d, 0.5f * d, w - 0.5f * d, h - 0.5f * d)
         c.drawRoundRect(rect, 14 * d, 14 * d, bg)
-        val ch = channel ?: run { small.textSize = 14 * d; c.drawText("+ Add gauge", w / 2, h / 2, small); return }
+        val ch = channel ?: run {
+            c.drawRoundRect(rect, 14 * d, 14 * d, border)
+            small.textSize = 14 * d; c.drawText("+ Add gauge", w / 2, h / 2, small); return
+        }
         val raw = value
         val shown = raw?.takeIf { !it.isNaN() }?.let { Units.shown(ch, it, imperial) }
         val minMax = Units.shown(ch, ch.min, imperial)
@@ -47,6 +55,8 @@ class GaugeView(ctx: Context) : View(ctx) {
         val frac = shown?.let { ((it.value - minMax.min) / (minMax.max - minMax.min)).coerceIn(0.0, 1.0) } ?: 0.0
         val red = redFrom?.let { r -> shown != null && shown.value >= r } ?: false
         val col = if (red) C.BAD else C.ACCENT
+        border.color = if (red) C.BAD else C.LINE
+        c.drawRoundRect(rect, 14 * d, 14 * d, border)
 
         if (style == Style.DIGITAL) {
             small.textSize = 12 * d

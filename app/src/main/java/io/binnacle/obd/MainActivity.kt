@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -47,27 +48,31 @@ class MainActivity : Activity() {
 
         val root = vbox().apply { setBackgroundColor(C.BG); fitsSystemWindows = true }
         // Header
-        val header = hbox(12)
+        val header = hbox(10).apply { setPadding(dp(12), dp(10), dp(12), dp(8)) }
         val titleBox = vbox()
-        titleBox.add(text("OMNIFARIOUS OBDII", 12f, C.ACCENT, bold = true).apply { letterSpacing = 0.15f })
-        profileText = titleBox.add(text("", 16f, C.TEXT, bold = true))
+        titleBox.add(text("OMNIFARIOUS OBDII", 11f, C.ACCENT, bold = true).apply { letterSpacing = 0.14f })
+        profileText = titleBox.add(text("", 15f, C.TEXT, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         val st = hbox()
         statusDot = st.add(View(this).apply { background = rounded(C.DIM, 5) }, dp(8), dp(8), end = 6)
-        statusText = st.add(text("", 12f, C.DIM).apply { maxLines = 1 })
+        statusText = st.add(text("", 12f, C.DIM).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, 0, WRAP, 1f)
         titleBox.add(st, top = 2)
-        header.add(titleBox, 0, WRAP, 1f)
+        header.add(titleBox, 0, WRAP, 1f, end = 8)
         connectBtn = header.add(button("Connect", primary = true) { toggleConnection() }, WRAP, WRAP)
         root.add(header)
+        root.add(divider(), MATCH, dp(1))
 
         content = root.add(FrameLayout(this), MATCH, 0, 1f)
 
-        val bar = hbox().apply { setBackgroundColor(C.CARD) }
+        root.add(divider(), MATCH, dp(1))
+        val bar = hbox().apply { setBackgroundColor(C.CARD); setPadding(dp(6), dp(6), dp(6), dp(6)) }
         panels = listOf(GaugesPanel(this), StatsPanel(this), DiagnosticsPanel(this), ProfilesPanel(this))
         listOf("Gauges", "Stats", "Diagnostics", "Profiles").forEachIndexed { i, name ->
             val t = text(name, 13f, C.DIM, bold = true).apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)); setOnClickListener { show(i) }
+                gravity = Gravity.CENTER; minHeight = dp(44)
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                setOnClickListener { show(i) }
             }
-            tabs += bar.add(t, 0, WRAP, 1f)
+            tabs += bar.add(t, 0, WRAP, 1f, start = 2, end = 2)
         }
         root.add(bar)
         setContentView(root)
@@ -79,7 +84,10 @@ class MainActivity : Activity() {
         current = i
         content.removeAllViews()
         content.addView(panels[i].view, FrameLayout.LayoutParams(MATCH, MATCH))
-        tabs.forEachIndexed { j, t -> t.setTextColor(if (j == i) C.ACCENT else C.DIM) }
+        tabs.forEachIndexed { j, t ->
+            t.setTextColor(if (j == i) C.ACCENT else C.DIM)
+            t.background = if (j == i) rounded(C.CARD2, 10) else null
+        }
         panels[i].onShow()
     }
 

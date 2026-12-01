@@ -52,10 +52,24 @@ fun Context.button(label: String, primary: Boolean = false, color: Int = C.ACCEN
         text = label; textSize = 14f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
         setTextColor(if (primary) C.BG else color)
         background = if (primary) rounded(color, 10) else rounded(C.CARD2, 10)
+        minHeight = dp(44)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         isClickable = true; isFocusable = true
         setOnClickListener(onClick)
     }
+
+fun Context.chip(label: String, active: Boolean = false, color: Int = C.ACCENT, onClick: (View) -> Unit): TextView =
+    TextView(this).apply {
+        text = label; textSize = 13f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+        setTextColor(if (active) C.BG else C.TEXT)
+        background = if (active) rounded(color, 18) else rounded(C.CARD2, 18, C.LINE)
+        minHeight = dp(38)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        isClickable = true; isFocusable = true
+        setOnClickListener(onClick)
+    }
+
+fun Context.divider(): View = View(this).apply { setBackgroundColor(C.LINE) }
 
 fun Context.title(s: String): TextView = text(s, 13f, C.DIM, bold = true).apply {
     isAllCaps = true; letterSpacing = 0.08f; setPadding(dp(4), dp(18), 0, dp(8))
