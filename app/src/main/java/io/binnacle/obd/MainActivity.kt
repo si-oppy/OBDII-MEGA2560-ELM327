@@ -65,10 +65,10 @@ class MainActivity : Activity() {
 
         root.add(divider(), MATCH, dp(1))
         val bar = hbox().apply { setBackgroundColor(C.CARD); setPadding(dp(6), dp(6), dp(6), dp(6)) }
-        panels = listOf(GaugesPanel(this), StatsPanel(this), DiagnosticsPanel(this), ProfilesPanel(this))
-        listOf("Gauges", "Stats", "Diagnostics", "Profiles").forEachIndexed { i, name ->
-            val t = text(name, 13f, C.DIM, bold = true).apply {
-                gravity = Gravity.CENTER; minHeight = dp(44)
+        panels = listOf(GaugesPanel(this), Vehicle3DPanel(this), StatsPanel(this), DiagnosticsPanel(this), ProfilesPanel(this))
+        listOf("Gauges", "3D", "Stats", "Diag", "Profiles").forEachIndexed { i, name ->
+            val t = text(name, 12f, C.DIM, bold = true).apply {
+                gravity = Gravity.CENTER; minHeight = dp(44); maxLines = 1
                 setPadding(dp(4), dp(10), dp(4), dp(10))
                 setOnClickListener { show(i) }
             }

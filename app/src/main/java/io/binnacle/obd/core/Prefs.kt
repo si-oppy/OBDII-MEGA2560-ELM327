@@ -17,4 +17,5 @@ class Prefs(ctx: Context) {
     var autoReconnect: Boolean get() = sp.getBoolean("autoReconnect", true); set(v) = sp.edit().putBoolean("autoReconnect", v).apply()
     var keepScreenOn: Boolean get() = sp.getBoolean("keepScreenOn", true); set(v) = sp.edit().putBoolean("keepScreenOn", v).apply()
     var gaugeColumns: Int get() = sp.getInt("gaugeColumns", 2); set(v) = sp.edit().putInt("gaugeColumns", v).apply()
+    var vehicleColor: Int get() = sp.getInt("vehicleColor", 0xFFC8B589.toInt()); set(v) = sp.edit().putInt("vehicleColor", v).apply()
 }
