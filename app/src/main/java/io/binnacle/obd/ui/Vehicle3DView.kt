@@ -180,10 +180,9 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
                 else -> "doors_rear.png"
             }
         }
-        val frame = (animPhase.toInt() % 5) + 1
         return when {
-            speedKph > 2.5 -> "drive_$frame.png"
-            rpm > 350.0 -> "idle_$frame.png"
+            speedKph > 2.5 -> "drive_${(animPhase.toInt() % 3) + 1}.png"
+            rpm > 350.0 -> if ((animPhase.toInt() and 1) == 0) "idle_1.png" else "base.png"
             else -> "base.png"
         }
     }
@@ -429,10 +428,10 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         val mps = (speedKph / 3.6).toFloat().coerceAtLeast(0f)
         roadOffset += mps * dt
         val fps = when {
-            speedKph > 2.5 -> (6f + (mps * 0.45f)).coerceIn(6f, 18f)
-            rpm > 350.0 -> (4.5f + (rpm.toFloat() / 1200f)).coerceIn(4.5f, 10f)
+            speedKph > 2.5 -> (5f + (mps * 0.35f)).coerceIn(5f, 14f)
+            rpm > 350.0 -> (2.5f + (rpm.toFloat() / 2000f)).coerceIn(2.5f, 5.5f)
             else -> 0f
         }
-        animPhase = (animPhase + fps * dt) % 5f
+        animPhase = (animPhase + fps * dt) % 6f
     }
 }
