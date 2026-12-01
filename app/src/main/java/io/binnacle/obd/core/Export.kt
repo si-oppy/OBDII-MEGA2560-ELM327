@@ -33,7 +33,7 @@ object Export {
     fun tripGpx(ctx: Context, trip: Trip): File {
         val f = File(dir(ctx), "trip-${trip.id}-${stamp.format(Date(trip.start))}.gpx")
         f.bufferedWriter().use { w ->
-            w.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"Binnacle OBD\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
+            w.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"Omnifarious OBDII\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
             w.write("<trk><name>Trip ${trip.id}</name><trkseg>\n")
             for (s in Db.get(ctx).samples(trip.id)) {
                 if (s.lat.isNaN() || s.lon.isNaN()) continue

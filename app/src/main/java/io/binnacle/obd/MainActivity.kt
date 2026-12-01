@@ -49,7 +49,7 @@ class MainActivity : Activity() {
         // Header
         val header = hbox(12)
         val titleBox = vbox()
-        titleBox.add(text("BINNACLE OBD", 12f, C.ACCENT, bold = true).apply { letterSpacing = 0.15f })
+        titleBox.add(text("OMNIFARIOUS OBDII", 12f, C.ACCENT, bold = true).apply { letterSpacing = 0.15f })
         profileText = titleBox.add(text("", 16f, C.TEXT, bold = true))
         val st = hbox()
         statusDot = st.add(View(this).apply { background = rounded(C.DIM, 5) }, dp(8), dp(8), end = 6)

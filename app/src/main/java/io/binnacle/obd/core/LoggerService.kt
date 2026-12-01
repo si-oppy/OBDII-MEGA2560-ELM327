@@ -61,7 +61,7 @@ class LoggerService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, LoggerService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Binnacle OBD").setContentText(text).setContentIntent(pi).setOngoing(true)
+            .setContentTitle("Omnifarious OBDII").setContentText(text).setContentIntent(pi).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Disconnect", stop).build())
             .build()
     }

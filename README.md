@@ -6,7 +6,7 @@ An Android app that talks to an ELM327 OBD-II adapter or Arduino MEGA2560 and lo
 - **Gauges**: a customizable grid of dial or digital gauges for any supported or derived channel. Tap a gauge to switch between dial and digital, long-press to change or remove it. "Show all live values" lists every PID the vehicle reports, including raw/status PIDs.
 - **Stats**: totals for 7 days, 30 days, 90 days or all time: distance, drive time, fuel used, average economy, driving score and idle %. It also shows behavior event counts per 100 mi or km, charts for economy and score per trip, distance per day, time at speed, time at RPM and time of day, and the trip list. Each trip has a detail view with the GPS track colored by speed, event markers, speed/RPM/coolant/fuel/altitude charts, and CSV/GPX export.
 - **Diagnostics**: read stored, pending and permanent codes (modes 03/07/0A) with descriptions and history; clear codes (mode 04); readiness monitors (PID 01 and 41); freeze frame (mode 02); vehicle info (mode 09: VIN, CAL ID, CVN, ECU name, in-use performance counters); mode 06 on-board tests, including misfire counts per cylinder; an enhanced mode 22 PID scanner; and a raw terminal.
-- **Profiles**: vehicle profiles and adapter setup (Bluetooth classic, BLE,).
+- **Profiles**: vehicle profiles and adapter setup (Bluetooth classic, BLE).
 
 ## What it reads
 - Every SAE J1979 mode 01 PID from 0x01 to 0xC8, found by walking the support bitmasks. On CAN vehicles up to 6 PIDs are batched per request.

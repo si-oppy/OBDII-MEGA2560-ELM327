@@ -95,13 +95,17 @@ class ProfilesPanel(act: MainActivity) : Panel(act) {
             text = label; isChecked = value; setTextColor(C.TEXT); setOnCheckedChangeListener { _, b -> set(b) }
         })
         check("Auto-reconnect when the adapter drops", act.prefs.autoReconnect) { act.prefs.autoReconnect = it }
-        check("Keep screen on", act.prefs.keepScreenOn) { act.prefs.keepScreenOn = it }
+        check("Keep screen on", act.prefs.keepScreenOn) {
+            act.prefs.keepScreenOn = it
+            if (it) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         val cols = act.hbox()
         cols.add(act.text("Gauge columns", 14f), 0, WRAP, 1f)
         (1..3).forEach { n -> cols.add(act.button("$n", primary = act.prefs.gaugeColumns == n) { act.prefs.gaugeColumns = n; build() }, WRAP, WRAP, start = 6) }
         app.add(cols, top = 6)
         root.add(app)
-        root.add(act.text("Binnacle OBD · logs ELM327 data + GPS to build driving statistics over time.", 12f, C.DIM), top = 16, bottom = 20)
+        root.add(act.text("Omnifarious OBDII · logs ELM327 data + GPS to build driving statistics over time.", 12f, C.DIM), top = 16, bottom = 20)
     }
 
     private fun btOk(): Boolean {

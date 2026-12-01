@@ -15,5 +15,5 @@ jobs:
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: binnacle-obd-debug
+          name: omnifarious-obdii-debug
           path: app/build/outputs/apk/debug/*.apk
