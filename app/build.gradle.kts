@@ -11,8 +11,8 @@ android {
         applicationId = "io.binnacle.obd"
         minSdk = 26
         targetSdk = 35
-        versionCode = 60
-        versionName = "2.0.0"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 60
+        versionName = (project.findProperty("appVersionName") as String?) ?: "2.0.0"
     }
 
     buildTypes {

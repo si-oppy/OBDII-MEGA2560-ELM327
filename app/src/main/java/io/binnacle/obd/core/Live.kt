@@ -34,7 +34,7 @@ object Live {
     fun consoleText(): String = synchronized(console) { console.joinToString("\n") }
     fun clearConsole() = synchronized(console) { console.clear() }
 
-    fun reset() { values.clear(); rawPids.clear(); trip = null; pollHz = 0.0 }
+    fun reset() { values.clear(); rawPids.clear(); info.value = VehicleInfo(); location = null; trip = null; pollHz = 0.0 }
 }
 
 /** Shared access to the adapter; polling and diagnostics take turns via the mutex. */

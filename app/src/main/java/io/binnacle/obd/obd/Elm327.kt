@@ -37,18 +37,19 @@ class Elm327(val transport: Transport, private val log: (String) -> Unit = {}) {
     }
 
     suspend fun init(protocol: String = "0"): String {
-        // Wake + reset. Some clones need a CR first to flush partial input.
+        // Wake + reset. Some clones / Arduino bridges need a CR first to flush partial input.
         runCatching { transport.write("\r".toByteArray()); transport.readUntilPrompt(1500) }
-        version = runCatching { raw("ATZ", 5000) }.getOrDefault("").lines().lastOrNull { it.contains("ELM", true) } ?: ""
-        delay(300)
-        for (c in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATST96", "ATSP$protocol")) raw(c)
-        if (version.isBlank()) version = raw("ATI")
+        version = runCatching { raw("ATZ", 5000) }.getOrDefault("").lines().lastOrNull { it.contains("ELM", true) || it.isNotBlank() } ?: ""
+        delay(500)
+        for (c in listOf("ATE0", "ATL0", "ATS1", "ATH1")) raw(c)
+        for (c in listOf("ATAT1", "ATST96", "ATSP$protocol")) runCatching { raw(c, 2500) }
+        if (version.isBlank()) version = runCatching { raw("ATI", 2500) }.getOrDefault("ELM327")
         // Force the bus search now so later commands are fast.
         val probe = raw("0100", 15000)
         if (probe.contains("UNABLE TO CONNECT") || probe.contains("BUS INIT") && probe.contains("ERROR"))
-            throw ElmException("Adapter connected but the vehicle did not respond (ignition on?)")
-        protocolNumber = raw("ATDPN").trim()
-        protocolName = raw("ATDP").trim().removePrefix("AUTO, ")
+            throw ElmException("Adapter connected ($version) but vehicle ECU did not respond (ignition on?)")
+        protocolNumber = runCatching { raw("ATDPN", 2500).trim() }.getOrDefault("6")
+        protocolName = runCatching { raw("ATDP", 2500).trim().removePrefix("AUTO, ") }.getOrDefault("AUTO")
         currentHeader = ""
         return probe
     }

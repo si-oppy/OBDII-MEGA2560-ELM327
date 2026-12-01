@@ -17,8 +17,11 @@ import io.binnacle.obd.MainActivity
 import io.binnacle.obd.core.AdapterType
 import io.binnacle.obd.core.ConnState
 import io.binnacle.obd.core.Live
+import io.binnacle.obd.core.LoggerService
+import io.binnacle.obd.core.Updater
 import io.binnacle.obd.data.CustomPid
 import io.binnacle.obd.data.Profile
+import kotlinx.coroutines.launch
 
 class ProfilesPanel(act: MainActivity) : Panel(act) {
     private val root = act.vbox(12)
@@ -64,19 +67,37 @@ class ProfilesPanel(act: MainActivity) : Panel(act) {
         val types = act.hbox()
         AdapterType.values().forEach { t ->
             types.add(act.button(t.label.substringBefore(" (").replace("Bluetooth", "BT").replace("Demo simulator", "Demo"), primary = t == type) {
-                act.prefs.adapterType = t; build()
+                if (act.prefs.adapterType != t) {
+                    if (Live.state.value != ConnState.DISCONNECTED) LoggerService.stop(act)
+                    Live.reset()
+                    act.prefs.adapterType = t
+                    act.refreshAll()
+                    build()
+                }
             }, 0, WRAP, 1f, end = 4)
         }
         ad.add(types)
+        val devLabel = if (act.prefs.btAddress.isBlank()) "None selected"
+            else "${act.prefs.btName.ifBlank { "Adapter" }} (${act.prefs.btAddress})"
         when (type) {
             AdapterType.BT_CLASSIC -> {
-                ad.add(act.kv("Device", act.prefs.btName.ifBlank { "None selected" }), top = 8)
-                ad.add(act.button("Choose paired adapter") { pickBonded() }, top = 6)
-                ad.add(act.text("Pair the adapter in Android Bluetooth settings first (PIN is usually 1234 or 0000).", 12f, C.DIM), top = 6)
+                ad.add(act.kv("Device", devLabel), top = 8)
+                val btnRow = act.hbox()
+                btnRow.add(act.button("Choose paired") { pickBonded() }, 0, WRAP, 1f, end = 6)
+                if (act.prefs.btAddress.isNotBlank()) {
+                    btnRow.add(act.button("Connect", primary = true) { connectAdapter() }, WRAP, WRAP)
+                }
+                ad.add(btnRow, top = 6)
+                ad.add(act.text("Pair the ELM327 or Arduino HC-05/HC-06 in Android Bluetooth settings first (PIN is usually 1234 or 0000).", 12f, C.DIM), top = 6)
             }
             AdapterType.BLE -> {
-                ad.add(act.kv("Device", act.prefs.btName.ifBlank { "None selected" }), top = 8)
-                ad.add(act.button("Scan for BLE adapters") { scanBle() }, top = 6)
+                ad.add(act.kv("Device", devLabel), top = 8)
+                val btnRow = act.hbox()
+                btnRow.add(act.button("Scan BLE") { scanBle() }, 0, WRAP, 1f, end = 6)
+                if (act.prefs.btAddress.isNotBlank()) {
+                    btnRow.add(act.button("Connect", primary = true) { connectAdapter() }, WRAP, WRAP)
+                }
+                ad.add(btnRow, top = 6)
             }
             AdapterType.WIFI -> {
                 val host = act.input("Host", act.prefs.wifiHost)
@@ -85,8 +106,15 @@ class ProfilesPanel(act: MainActivity) : Panel(act) {
                 ad.add(act.button("Save") { act.prefs.wifiHost = host.text.toString().trim(); act.prefs.wifiPort = port.text.toString().toIntOrNull() ?: 35000; act.toast("Saved") }, top = 6)
                 ad.add(act.text("Join the adapter's WiFi network first (usually \"WiFi_OBDII\", 192.168.0.10:35000).", 12f, C.DIM), top = 6)
             }
-            AdapterType.DEMO -> ad.add(act.text("Simulated ELM327 + 2015 Wrangler drive cycle with a fake GPS track. Use it to explore every panel without a vehicle.", 13f, C.DIM), top = 8)
+            AdapterType.DEMO -> ad.add(act.text("Simulated ELM327 + 2015 Wrangler drive cycle with a fake GPS track. Switch to BT or BLE above for a real vehicle.", 13f, C.DIM), top = 8)
         }
+        val stCol = when (Live.state.value) {
+            ConnState.CONNECTED -> C.GOOD
+            ConnState.ERROR -> C.BAD
+            ConnState.CONNECTING -> C.ACCENT
+            else -> C.DIM
+        }
+        ad.add(act.kv("Status", Live.message, stCol), top = 6)
         root.add(ad)
 
         root.add(act.title("App"))
@@ -104,13 +132,74 @@ class ProfilesPanel(act: MainActivity) : Panel(act) {
         cols.add(act.text("Gauge columns", 14f), 0, WRAP, 1f)
         (1..3).forEach { n -> cols.add(act.button("$n", primary = act.prefs.gaugeColumns == n) { act.prefs.gaugeColumns = n; build() }, WRAP, WRAP, start = 6) }
         app.add(cols, top = 6)
+        app.add(act.divider(), MATCH, act.dp(1), top = 12, bottom = 10)
+        app.add(act.kv("Version", "v${Updater.currentVersion(act)}"))
+        app.add(act.button("Check for GitHub updates", primary = false) { checkForUpdates() }, top = 6)
         root.add(app)
-        root.add(act.text("Omnifarious OBDII · logs ELM327 data + GPS to build driving statistics over time.", 12f, C.DIM), top = 16, bottom = 20)
+        root.add(act.text("Omnifarious OBDII · logs ELM327 / Arduino MEGA2560 data + GPS to build driving statistics over time.", 12f, C.DIM), top = 16, bottom = 20)
+    }
+
+    private fun connectAdapter() {
+        if (!btOk()) return
+        if (Live.state.value != ConnState.DISCONNECTED) LoggerService.stop(act)
+        Live.reset()
+        LoggerService.start(act)
+        act.toast("Connecting to ${act.prefs.btName.ifBlank { act.prefs.btAddress }}…")
+        build()
+    }
+
+    private fun checkForUpdates() {
+        act.toast("Checking GitHub releases…")
+        act.scope.launch {
+            try {
+                val rel = Updater.checkLatest(act)
+                val sizeMb = "%.1f MB".format(rel.apkSize / (1024.0 * 1024.0))
+                val msg = buildString {
+                    append(if (rel.isNewer) "Update available: ${rel.tag} ($sizeMb)" else "You have the latest version (${rel.tag}).")
+                    if (rel.notes.isNotBlank()) append("\n\n${rel.notes.take(400)}")
+                }
+                val actionLabel = if (rel.isNewer) "Download & Install" else "Reinstall"
+                act.confirm(rel.title, msg, actionLabel) {
+                    downloadAndInstall(rel.apkUrl, rel.tag)
+                }
+            } catch (e: Exception) {
+                act.toast("Update check failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun downloadAndInstall(url: String, tag: String) {
+        val statusTv = act.text("Downloading $tag… 0%", 15f, C.TEXT).apply { setPadding(act.dp(20), act.dp(16), act.dp(20), act.dp(16)) }
+        val dlg = AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Updating Omnifarious OBDII")
+            .setView(statusTv)
+            .setCancelable(false)
+            .show()
+        act.scope.launch {
+            try {
+                val apk = Updater.downloadApk(act, url) { pct ->
+                    act.runOnUiThread { statusTv.text = "Downloading $tag… $pct%" }
+                }
+                dlg.dismiss()
+                if (!Updater.installApk(act, apk)) {
+                    act.toast("Allow \"Install unknown apps\" for Omnifarious OBDII, then tap Check for updates again")
+                }
+            } catch (e: Exception) {
+                dlg.dismiss()
+                act.toast("Download failed: ${e.message}")
+            }
+        }
     }
 
     private fun btOk(): Boolean {
-        if (Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 2); return false
+        if (Build.VERSION.SDK_INT >= 31) {
+            val need = listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+                .filter { act.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (need.isNotEmpty()) {
+                act.requestPermissions(need.toTypedArray(), 2)
+                act.toast("Grant Bluetooth permissions, then tap again")
+                return false
+            }
         }
         return true
     }

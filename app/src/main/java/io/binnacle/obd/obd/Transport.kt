@@ -73,20 +73,35 @@ class BtClassicTransport(private val ctx: Context, private val address: String) 
         if (!adapter.isEnabled) error("Bluetooth is off")
         adapter.cancelDiscovery()
         val dev = adapter.getRemoteDevice(address)
-        var s: BluetoothSocket = dev.createRfcommSocketToServiceRecord(spp)
-        try {
-            s.connect()
-        } catch (e: Exception) {
-            // Some clones only accept insecure or channel-1 reflection sockets.
-            runCatching { s.close() }
-            s = try {
-                dev.createInsecureRfcommSocketToServiceRecord(spp).also { it.connect() }
-            } catch (e2: Exception) {
+        var lastErr: Exception? = null
+        var connectedSocket: BluetoothSocket? = null
+        val attempts: List<() -> BluetoothSocket> = listOf(
+            { dev.createRfcommSocketToServiceRecord(spp) },
+            { dev.createInsecureRfcommSocketToServiceRecord(spp) },
+            {
                 @Suppress("DiscouragedPrivateApi")
                 val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                (m.invoke(dev, 1) as BluetoothSocket).also { it.connect() }
+                m.invoke(dev, 1) as BluetoothSocket
+            },
+            {
+                @Suppress("DiscouragedPrivateApi")
+                val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(dev, 2) as BluetoothSocket
+            }
+        )
+        for (make in attempts) {
+            var s: BluetoothSocket? = null
+            try {
+                s = make()
+                s.connect()
+                connectedSocket = s
+                break
+            } catch (e: Exception) {
+                lastErr = e
+                runCatching { s?.close() }
             }
         }
+        val s = connectedSocket ?: throw IllegalStateException("Bluetooth connect failed ($address): ${lastErr?.message ?: "device unreachable"}")
         socket = s
         out = s.outputStream
         pumpStream(s.inputStream, scope)
@@ -123,21 +138,43 @@ class BleTransport(private val ctx: Context, private val address: String) : Tran
     private val ready = CompletableDeferred<Unit>()
     private val writeLock = Object()
     @Volatile private var writePending = false
+    @Volatile private var discovered = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val knownServices = listOf("fff0", "ffe0", "18f0", "e7810a71-73ae-499d-8c15-faa9aef0c3f2")
+    private val knownServices = listOf("fff0", "ffe0", "18f0", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "6e400001-b5a3-f393-e0a9-e50e24dcca9e")
     private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    private fun triggerDiscover(g: BluetoothGatt) {
+        if (!discovered) {
+            discovered = true
+            g.discoverServices()
+        }
+    }
 
     private val cb = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                g.requestMtu(185)
+                // Request larger MTU, but fall back to discoverServices() if MTU callback never fires
+                val requested = runCatching { g.requestMtu(185) }.getOrDefault(false)
+                if (!requested) {
+                    triggerDiscover(g)
+                } else {
+                    scope.launch {
+                        delay(1500)
+                        if (!discovered && !disconnected) triggerDiscover(g)
+                    }
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 disconnected = true
                 if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("BLE disconnected (status $status)"))
             }
         }
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { g.discoverServices() }
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { triggerDiscover(g) }
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("BLE service discovery failed (status $status)"))
+                return
+            }
             val services = g.services.filter { s ->
                 val u = s.uuid.toString().lowercase()
                 !(u.startsWith("00001800") || u.startsWith("00001801") || u.startsWith("0000180a"))
@@ -163,9 +200,11 @@ class BleTransport(private val ctx: Context, private val address: String) : Tran
                     return
                 }
             }
-            ready.completeExceptionally(IllegalStateException("No ELM327 serial service found on BLE device"))
+            if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("No ELM327 serial service found on BLE device"))
         }
-        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) { ready.complete(Unit) }
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            if (!ready.isCompleted) ready.complete(Unit)
+        }
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION") c.value?.let { rx.put(it.copyOf()) }
@@ -204,5 +243,5 @@ class BleTransport(private val ctx: Context, private val address: String) : Tran
         }
     }
 
-    override fun close() { runCatching { gatt?.disconnect(); gatt?.close() } }
+    override fun close() { scope.cancel(); runCatching { gatt?.disconnect(); gatt?.close() } }
 }

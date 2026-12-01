@@ -112,11 +112,13 @@ class LoggerService : Service() {
         while (currentCoroutineContext().isActive) {
             var transport: Transport? = null
             try {
+                Live.reset()
                 Live.state.value = ConnState.CONNECTING
                 Live.message = "Connecting to ${prefs.adapterType.label}…"
+                Live.log("Connecting: ${prefs.adapterType.label} (${prefs.btAddress.ifBlank { prefs.wifiHost }})")
                 transport = makeTransport()
                 transport.open()
-                Live.message = "Initializing ELM327…"
+                Live.message = "Initializing adapter…"
                 val elm = Elm327(transport) { if (Live.consoleEnabled) Live.log(it) }
                 val profile = db.profile(prefs.activeProfileId) ?: db.profiles().first()
                 elm.init(profile.protocol)
@@ -126,6 +128,7 @@ class LoggerService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Live.reset()
                 Live.state.value = ConnState.ERROR
                 Live.message = e.message ?: e.javaClass.simpleName
                 Live.log("ERROR: ${Live.message}")
@@ -293,6 +296,7 @@ class LoggerService : Service() {
         runCatching { locMgr?.removeUpdates(locListener) }
         runCatching { wake?.release() }
         ObdSession.elm = null
+        Live.reset()
         Live.state.value = ConnState.DISCONNECTED
         Live.message = "Not connected"
         stopForeground(STOP_FOREGROUND_REMOVE)
