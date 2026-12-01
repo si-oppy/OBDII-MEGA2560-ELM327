@@ -84,10 +84,10 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
 
         // Camera presets + Preview Drive row
         val camRow = act.hbox()
-        camRow.add(act.chip("3/4") { view3d.setCameraPreset(0.62f, 0.28f); refreshChips() }, 0, WRAP, 1f, end = 4)
-        camRow.add(act.chip("Front") { view3d.setCameraPreset(1.72f, 0.22f); refreshChips() }, 0, WRAP, 1f, end = 4)
-        camRow.add(act.chip("Side") { view3d.setCameraPreset(0.15f, 0.20f); refreshChips() }, 0, WRAP, 1f, end = 4)
-        camRow.add(act.chip("Rear") { view3d.setCameraPreset(-1.42f, 0.26f); refreshChips() }, 0, WRAP, 1f, end = 4)
+        camRow.add(act.chip("3/4") { view3d.setCameraPreset(0.68f, 0.42f); refreshChips() }, 0, WRAP, 1f, end = 4)
+        camRow.add(act.chip("Front") { view3d.setCameraPreset(0.0f, 0.28f); refreshChips() }, 0, WRAP, 1f, end = 4)
+        camRow.add(act.chip("Side") { view3d.setCameraPreset(1.57f, 0.25f); refreshChips() }, 0, WRAP, 1f, end = 4)
+        camRow.add(act.chip("Rear") { view3d.setCameraPreset(2.65f, 0.36f); refreshChips() }, 0, WRAP, 1f, end = 4)
         orbitChip = camRow.add(act.chip("Orbit") { view3d.autoOrbit = !view3d.autoOrbit; refreshChips() }, 0, WRAP, 1f)
         root.add(camRow, bottom = 8)
 

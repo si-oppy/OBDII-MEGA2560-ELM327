@@ -8,12 +8,11 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Interactive pixel-stacked isometric pixel-art vehicle renderer driven by live OBD/sensor data.
- * Renders an accurate 24-layer sprite-stacked Jeep Wrangler JK Unlimited (7-slot grille,
- * round headlights + ground beams, amber turn signals, Freedom Top hardtop, trapezoidal
- * fender flares, interior seats/dash/roll bar, articulated opening FL/FR/RL/RR doors &
- * right-hinged swing-gate with mounted spare tire, spinning mud-terrain tires, scrolling
- * isometric pixel trail, kicked-up pixel dust/gravel debris, and exhaust puffs).
+ * Isometric pixel-art 3D vehicle renderer driven by live OBD/sensor data.
+ * Renders a solid, watertight low-poly Jeep Wrangler JK Unlimited (or generic SUV)
+ * using true orthographic isometric projection into a low-resolution offscreen pixel
+ * framebuffer with cel-shaded quantization and a crisp 1-pixel silhouette outline,
+ * then upscales nearest-neighbor for authentic isometric pixel art with full 360° orbit.
  */
 class Vehicle3DView(ctx: Context) : View(ctx) {
 
@@ -47,9 +46,9 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
 
     var autoOrbit: Boolean = false
 
-    // --- Camera state (yaw in radians; 0 = front facing right-down, 0.62 = classic 3/4 iso) ---
-    var camYaw: Float = 0.62f
-    var camPitch: Float = 0.28f
+    // --- Camera state (orthographic isometric orbit) ---
+    var camYaw: Float = 0.68f      // radians around Y (0 = looking from +Z front)
+    var camPitch: Float = 0.42f    // isometric elevation (~24-30 deg)
     private var targetYaw: Float? = null
     private var targetPitch: Float? = null
     private var lastTouchX = 0f
@@ -65,6 +64,7 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
     private var wheelSpin = 0f
     private var wheelSteer = 0f
     private var pitchAnim = 0f
+    private var rollAnim = 0f
     private var roadOffset = 0f
     private var lastFrameNs = 0L
     private var running = false
@@ -82,22 +82,29 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
     private var debrisAccum = 0f
     private var exhaustAccum = 0f
 
-    // --- Sprite-stacking slice buffers ---
-    // Local sprite coords: X = forward (+27..+53 front, 0..26 rear), Y = right (+15..+29 right, 0..14 left)
-    private val sw = 54
-    private val sh = 30
-    private val numLayers = 24
-    private var bakedColor = 0
-    private var bakedModel: ModelType? = null
-    private var bodySlices: Array<Bitmap>? = null
+    // --- 3D math & face structures ---
+    private data class V3(val x: Float, val y: Float, val z: Float)
+    private class Face(val pts: Array<V3>, val color: Int, val unlit: Boolean = false, val alpha: Int = 255)
+    private class ProjFace(val sx: FloatArray, val sy: FloatArray, val depth: Float, val color: Int, val alpha: Int)
+
+    private val groundFaces = ArrayList<Face>(96)
+    private val vehicleFaces = ArrayList<Face>(520)
+    private val projFaces = ArrayList<ProjFace>(520)
+    private val path = Path()
+
+    // --- Low-resolution pixel-art offscreen framebuffers ---
+    private var bufW = 160
+    private var bufH = 104
+    private var sceneBmp: Bitmap? = null
+    private var sceneCanvas: Canvas? = null
+    private var vehBmp: Bitmap? = null
+    private var vehCanvas: Canvas? = null
+    private var pxSrc = IntArray(0)
+    private var pxDst = IntArray(0)
 
     private val d = resources.displayMetrics.density
-    private val pixelPaint = Paint().apply {
-        isFilterBitmap = false
-        isAntiAlias = false
-        isDither = false
-    }
-    private val fillPaint = Paint().apply { isAntiAlias = false; style = Paint.Style.FILL }
+    private val pxFill = Paint().apply { isAntiAlias = false; style = Paint.Style.FILL }
+    private val blitPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false; isDither = false }
     private val hudBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB80E1116.toInt() }
     private val hudText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = C.TEXT; textSize = 12f * d; typeface = Typeface.DEFAULT_BOLD
@@ -107,9 +114,13 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         style = Paint.Style.STROKE; strokeWidth = 1f * d; color = C.LINE
     }
     private val bgRect = RectF()
+    private val dstRect = Rect()
     private val clipPath = Path()
-    private val skyPaint = Paint()
-    private val mat = Matrix()
+
+    // Light direction (upper-front-left)
+    private val lx = -0.46f
+    private val ly = 0.78f
+    private val lz = 0.42f
 
     fun setCameraPreset(yaw: Float, pitch: Float) {
         autoOrbit = false
@@ -145,7 +156,7 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
                 lastTouchX = ev.x; lastTouchY = ev.y
                 autoOrbit = false; targetYaw = null; targetPitch = null
                 val now = System.currentTimeMillis()
-                if (now - lastTapTs < 280) setCameraPreset(0.62f, 0.28f)
+                if (now - lastTapTs < 280) setCameraPreset(0.68f, 0.42f)
                 lastTapTs = now
                 return true
             }
@@ -153,8 +164,8 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
                 val dx = ev.x - lastTouchX
                 val dy = ev.y - lastTouchY
                 lastTouchX = ev.x; lastTouchY = ev.y
-                camYaw -= dx * 0.009f
-                camPitch = (camPitch + dy * 0.006f).coerceIn(0.10f, 1.05f)
+                camYaw -= dx * 0.0085f
+                camPitch = (camPitch + dy * 0.0065f).coerceIn(0.12f, 1.15f)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -167,24 +178,17 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        skyPaint.shader = LinearGradient(
-            0f, 0f, 0f, h.toFloat(),
-            intArrayOf(0xFF111824.toInt(), 0xFF18212E.toInt(), 0xFF211C18.toInt()),
-            floatArrayOf(0f, 0.52f, 1f),
-            Shader.TileMode.CLAMP
-        )
-    }
-
-    // --- Project local voxel coords (lx, ly, lz) to screen (sx, sy) ---
-    // lx: forward (+front, -rear), ly: right (+right, -left), lz: height up from ground
-    private fun isoProject(
-        lx: Float, ly: Float, lz: Float,
-        cx: Float, cy: Float, pxScale: Float, isoSquash: Float, sliceStep: Float,
-        cosA: Float, sinA: Float
-    ): Pair<Float, Float> {
-        val rx = lx * cosA - ly * sinA
-        val ry = lx * sinA + ly * cosA
-        return (cx + rx * pxScale) to (cy + ry * pxScale * isoSquash - lz * sliceStep)
+        if (w <= 0 || h <= 0) return
+        // Crisp retro isometric pixel resolution (~168px wide)
+        bufW = 168
+        bufH = (bufW * h / w).coerceIn(96, 150)
+        sceneBmp?.recycle(); vehBmp?.recycle()
+        sceneBmp = Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ARGB_8888)
+        sceneCanvas = Canvas(sceneBmp!!)
+        vehBmp = Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ARGB_8888)
+        vehCanvas = Canvas(vehBmp!!)
+        pxSrc = IntArray(bufW * bufH)
+        pxDst = IntArray(bufW * bufH)
     }
 
     override fun onDraw(c: Canvas) {
@@ -193,99 +197,149 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         lastFrameNs = nowNs
 
         stepSimulation(dt)
-        ensureBakedSlices()
 
-        val w = width.toFloat(); val h = height.toFloat()
-        if (w <= 1f || h <= 1f) return
+        val w = width; val h = height
+        val sBmp = sceneBmp; val sCan = sceneCanvas
+        val vBmp = vehBmp; val vCan = vehCanvas
+        if (w <= 1 || h <= 1 || sBmp == null || sCan == null || vBmp == null || vCan == null) return
 
-        bgRect.set(0f, 0f, w, h)
+        // 1. Pixel-art sky & ground backdrop (banded pixel sky for authentic retro look)
+        sCan.drawColor(0xFF141B26.toInt())
+        pxFill.color = 0xFF1A2332.toInt()
+        sCan.drawRect(0f, bufH * 0.25f, bufW.toFloat(), bufH * 0.52f, pxFill)
+        pxFill.color = 0xFF211C18.toInt()
+        sCan.drawRect(0f, bufH * 0.50f, bufW.toFloat(), bufH.toFloat(), pxFill)
+
+        // 2. Build 3D ground & watertight vehicle geometry
+        groundFaces.clear()
+        vehicleFaces.clear()
+        val mps = (speedKph / 3.6).toFloat().coerceAtLeast(0f)
+        val idleVib = if (rpm > 350) (sin(nowNs / 1.5e7) * 0.006 * (rpm / 1000.0).coerceIn(0.5, 2.5)).toFloat() else 0f
+        val roadBounce = if (mps > 0.5f) (sin(roadOffset * 2.6f) * 0.018f * (mps / 18f).coerceIn(0.2f, 1.4f)) else 0f
+        val bodyYOff = idleVib + roadBounce
+
+        buildGround()
+        if (modelType == ModelType.JEEP_JK) {
+            buildJeepJK(bodyYOff, nowNs)
+        } else {
+            buildGenericSuv(bodyYOff, nowNs)
+        }
+
+        // 3. True Orthographic Isometric Camera Basis
+        val lookY = 0.82f
+        val cosP = cos(camPitch); val sinP = sin(camPitch)
+        val cosY = cos(camYaw); val sinY = sin(camYaw)
+        val camDist = 8.0f
+        val camX = camDist * cosP * sinY
+        val camY = lookY + camDist * sinP
+        val camZ = camDist * cosP * cosY
+
+        val fx = -cosP * sinY; val fy = -sinP; val fz = -cosP * cosY
+        var rx = -fz; val ry = 0f; var rz = fx
+        val rLen = sqrt(rx * rx + rz * rz).coerceAtLeast(1e-5f)
+        rx /= rLen; rz /= rLen
+        val ux = ry * fz - rz * fy
+        val uy = rz * fx - rx * fz
+        val uz = rx * fy - ry * fx
+
+        val isoScale = min(bufW.toFloat(), bufH * 1.45f) * 0.165f
+        val bcx = bufW * 0.50f
+        val bcy = bufH * 0.55f
+
+        fun isoProject(p: V3): Triple<Float, Float, Float> {
+            val dx = p.x - camX; val dy = p.y - camY; val dz = p.z - camZ
+            val cz = dx * fx + dy * fy + dz * fz
+            val px = dx * rx + dy * ry + dz * rz
+            val py = dx * ux + dy * uy + dz * uz
+            return Triple(bcx + px * isoScale, bcy - py * isoScale, cz)
+        }
+
+        fun renderFaceList(target: Canvas, src: List<Face>) {
+            projFaces.clear()
+            for (f in src) {
+                val pts = f.pts
+                val n = pts.size
+                val sx = FloatArray(n)
+                val sy = FloatArray(n)
+                var depthSum = 0f
+                for (i in 0 until n) {
+                    val pr = isoProject(pts[i])
+                    sx[i] = pr.first; sy[i] = pr.second; depthSum += pr.third
+                }
+                val shaded = if (f.unlit) f.color else {
+                    val e1x = pts[1].x - pts[0].x; val e1y = pts[1].y - pts[0].y; val e1z = pts[1].z - pts[0].z
+                    val e2x = pts[2].x - pts[0].x; val e2y = pts[2].y - pts[0].y; val e2z = pts[2].z - pts[0].z
+                    var nx = e1y * e2z - e1z * e2y
+                    var ny = e1z * e2x - e1x * e2z
+                    var nz = e1x * e2y - e1y * e2x
+                    val nLen = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+                    nx /= nLen; ny /= nLen; nz /= nLen
+                    // Double-sided check using orthographic view vector (-fx, -fy, -fz)
+                    if (nx * (-fx) + ny * (-fy) + nz * (-fz) < 0f) { nx = -nx; ny = -ny; nz = -nz }
+                    val diff = (nx * lx + ny * ly + nz * lz).coerceAtLeast(0f)
+                    val skyFill = (ny * 0.5f + 0.5f) * 0.16f
+                    val rawLight = (0.36f + diff * 0.62f + skyFill).coerceIn(0.32f, 1.12f)
+                    // Quantize to 4 crisp pixel-art cel-shading bands!
+                    val cel = when {
+                        rawLight < 0.52f -> 0.50f
+                        rawLight < 0.72f -> 0.72f
+                        rawLight < 0.92f -> 0.94f
+                        else -> 1.10f
+                    }
+                    shadeColor(f.color, cel)
+                }
+                projFaces.add(ProjFace(sx, sy, depthSum / n, shaded, f.alpha))
+            }
+            projFaces.sortByDescending { it.depth }
+            for (pf in projFaces) {
+                path.reset()
+                path.moveTo(pf.sx[0], pf.sy[0])
+                for (i in 1 until pf.sx.size) path.lineTo(pf.sx[i], pf.sy[i])
+                path.close()
+                pxFill.color = pf.color
+                pxFill.alpha = pf.alpha
+                target.drawPath(path, pxFill)
+            }
+            pxFill.alpha = 255
+        }
+
+        // 4. Render ground & headlight beams onto scene buffer
+        renderFaceList(sCan, groundFaces)
+
+        // 5. Render solid vehicle onto transparent vehicle buffer, then add 1px dark pixel-art outline!
+        vBmp.eraseColor(Color.TRANSPARENT)
+        renderFaceList(vCan, vehicleFaces)
+        applyPixelOutline(vBmp)
+        sCan.drawBitmap(vBmp, 0f, 0f, blitPaint)
+
+        // 6. Render crisp square pixel particles (dust, gravel debris, exhaust) onto scene buffer
+        for (p in particles) {
+            val pr = isoProject(V3(p.x, p.y, p.z))
+            val t = (p.life / p.maxLife).coerceIn(0f, 1f)
+            val rad = max(1f, (p.size * isoScale * (if (p.kind == PKind.DEBRIS) 0.9f else 0.8f + 1.1f * t)).roundToInt().toFloat())
+            pxFill.color = p.color
+            pxFill.alpha = when (p.kind) {
+                PKind.DUST -> ((1f - t) * 180).toInt().coerceIn(0, 255)
+                PKind.EXHAUST -> ((1f - t) * 140).toInt().coerceIn(0, 255)
+                PKind.DEBRIS -> ((1f - t * 0.4f) * 250).toInt().coerceIn(0, 255)
+            }
+            val ix = pr.first.roundToInt().toFloat()
+            val iy = pr.second.roundToInt().toFloat()
+            sCan.drawRect(ix - rad, iy - rad, ix + rad, iy + rad, pxFill)
+        }
+        pxFill.alpha = 255
+
+        // 7. Nearest-neighbor upscale pixel framebuffer to full view!
+        bgRect.set(0f, 0f, w.toFloat(), h.toFloat())
         clipPath.reset()
         clipPath.addRoundRect(bgRect, 14 * d, 14 * d, Path.Direction.CW)
         c.save()
         c.clipPath(clipPath)
-        c.drawRect(bgRect, skyPaint)
+        dstRect.set(0, 0, w, h)
+        c.drawBitmap(sBmp, null, dstRect, blitPaint)
 
-        // Isometric projection parameters
-        val pxScale = (min(w, h) / 48f).coerceIn(2.5f * d, 6.5f * d)
-        val isoSquash = (0.44f + camPitch * 0.36f).coerceIn(0.42f, 0.86f)
-        val sliceStep = pxScale * (0.95f - camPitch * 0.25f).coerceIn(0.55f, 0.92f)
-        // Map camYaw so 0.62 rad gives classic isometric 3/4 front-left view
-        val angleRad = camYaw - 0.15f
-        val angleDeg = Math.toDegrees(angleRad.toDouble()).toFloat()
-        val cosA = cos(angleRad)
-        val sinA = sin(angleRad)
-
-        val mps = (speedKph / 3.6).toFloat().coerceAtLeast(0f)
-        val idleVib = if (rpm > 350) (sin(nowNs / 1.4e7) * 0.18 * (rpm / 1000.0).coerceIn(0.5, 2.5)).toFloat() else 0f
-        val roadBounce = if (mps > 0.5f) (sin(roadOffset * 1.4f) * 0.45f * (mps / 18f).coerceIn(0.2f, 1.4f)) else 0f
-        val bodyZOff = idleVib + roadBounce
-
-        val screenCx = w * 0.50f
-        val screenCy = h * 0.63f
-
-        // 1. Isometric scrolling pixel trail & ground
-        drawIsometricGround(c, screenCx, screenCy, pxScale, isoSquash, sliceStep, cosA, sinA)
-
-        // 2. Crisp pixel shadow under Jeep
-        drawPixelRectIso(c, -20f, -12f, 22f, 12f, 0.05f, 0x9908090C.toInt(), screenCx, screenCy, pxScale, isoSquash, sliceStep, cosA, sinA)
-
-        // 3. Headlight pixel ground beams (when ON)
-        if (headlightsOn || highBeamsOn) {
-            drawHeadlightBeams(c, screenCx, screenCy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        }
-
-        // 4. Back particles (behind vehicle)
-        drawParticles(c, screenCx, screenCy, pxScale, isoSquash, sliceStep, cosA, sinA, frontPass = false)
-
-        // 5. Pixel-stacked slices from layer 0 (ground) up to layer 23 (roof)
-        val slices = bodySlices!!
-        val blinkOn = ((nowNs / 380_000_000L) % 2L == 0L)
-        val leftBlink = (hazardsOn || blinkLeftOn) && blinkOn
-        val rightBlink = (hazardsOn || blinkRightOn) && blinkOn
-        val braking = brakeOn || accelG < -0.08
-        val treadPhase = ((wheelSpin * 2.2f).toInt() and 1)
-
-        for (z in 0 until numLayers) {
-            // Wheels sit on layers 0..7 (no body bounce), body starts at layer 4
-            val zBounce = if (z >= 4) bodyZOff else 0f
-            val pitchShift = if (z >= 4) pitchAnim * (z - 4) * 0.15f else 0f
-            val layerY = screenCy - (z + zBounce) * sliceStep
-
-            // Draw animated tires on layers 0..7
-            if (z <= 7) {
-                drawWheelLayer(c, z, treadPhase, screenCx, layerY, pxScale, isoSquash, cosA, sinA, angleDeg)
-            }
-
-            // Draw pre-baked static body slice
-            mat.reset()
-            mat.postTranslate(-sw * 0.5f + pitchShift, -sh * 0.5f)
-            mat.postRotate(angleDeg)
-            mat.postScale(pxScale, pxScale * isoSquash)
-            mat.postTranslate(screenCx, layerY)
-            c.drawBitmap(slices[z], mat, pixelPaint)
-
-            // Dynamic lights on front grille (z = 7..11) and rear taillights (z = 8..11)
-            if (z in 7..11) {
-                drawDynamicLightsLayer(c, z, leftBlink, rightBlink, braking, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-            }
-
-            // Articulated pixel-stacked Doors (layers 7..20)
-            if (z in 7..20) {
-                drawDoorSlice(c, z, hingeX = 7f, hingeY = -10f, len = 9f, openRad = -animFL, isLeft = true, hasMirror = true, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-                drawDoorSlice(c, z, hingeX = 7f, hingeY = 10f, len = 9f, openRad = animFR, isLeft = false, hasMirror = true, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-                drawDoorSlice(c, z, hingeX = -3f, hingeY = -10f, len = 8f, openRad = -animRL, isLeft = true, hasMirror = false, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-                drawDoorSlice(c, z, hingeX = -3f, hingeY = 10f, len = 8f, openRad = animRR, isLeft = false, hasMirror = false, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-                if (modelType == ModelType.JEEP_JK) {
-                    drawTailgateSlice(c, z, openRad = animGate, braking = braking, screenCx, layerY, pxScale, isoSquash, cosA, sinA)
-                }
-            }
-        }
-
-        // 6. Front particles (kicked-up dust, gravel debris, exhaust)
-        drawParticles(c, screenCx, screenCy, pxScale, isoSquash, sliceStep, cosA, sinA, frontPass = true)
-
-        // 7. Compact telemetry HUD
-        drawHud(c, w, h)
+        // 8. Crisp native-res HUD overlay
+        drawHud(c, w.toFloat(), h.toFloat())
 
         c.restore()
         c.drawRoundRect(bgRect, 14 * d, 14 * d, borderPaint)
@@ -293,452 +347,24 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         if (running) postInvalidateOnAnimation()
     }
 
-    private fun drawIsometricGround(
-        c: Canvas, cx: Float, cy: Float, pxScale: Float, isoSquash: Float, sliceStep: Float,
-        cosA: Float, sinA: Float
-    ) {
-        val segLen = 14f
-        for (k in -4..4) {
-            val x0 = k * segLen - roadOffset
-            val x1 = x0 + segLen
-            val col = if ((k and 1) == 0) 0xFF2B2621.toInt() else 0xFF26211D.toInt()
-            drawPixelRectIso(c, x0, -24f, x1, 24f, 0f, col, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            // Pixel tire ruts
-            drawPixelRectIso(c, x0, -12f, x1, -8f, 0f, 0xFF1E1A16.toInt(), cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            drawPixelRectIso(c, x0, 8f, x1, 12f, 0f, 0xFF1E1A16.toInt(), cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            // Trail border pebbles / markers
-            val sideCol = 0xFF3A3229.toInt()
-            drawPixelRectIso(c, x0 + 2f, -21f, x0 + 5f, -18f, 0f, sideCol, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            drawPixelRectIso(c, x0 + 7f, 18f, x0 + 10f, 21f, 0f, sideCol, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        }
-    }
-
-    private fun drawHeadlightBeams(
-        c: Canvas, cx: Float, cy: Float, pxScale: Float, isoSquash: Float, sliceStep: Float,
-        cosA: Float, sinA: Float
-    ) {
-        val beamLen = if (highBeamsOn) 34f else 22f
-        val beamCol = if (highBeamsOn) 0x58EAF6FF else 0x42FFF1B8
-        val p = Path()
-        fillPaint.color = beamCol
-        for (sy in floatArrayOf(-5.5f, 5.5f)) {
-            val a = isoProject(20f, sy - 1.5f, 0.2f, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            val b = isoProject(20f, sy + 1.5f, 0.2f, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            val d1 = isoProject(20f + beamLen, sy + (if (highBeamsOn) 9f else 6f), 0.2f, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            val d2 = isoProject(20f + beamLen, sy - (if (highBeamsOn) 9f else 6f), 0.2f, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            p.reset()
-            p.moveTo(a.first, a.second); p.lineTo(b.first, b.second)
-            p.lineTo(d1.first, d1.second); p.lineTo(d2.first, d2.second)
-            p.close()
-            c.drawPath(p, fillPaint)
-        }
-    }
-
-    private fun drawWheelLayer(
-        c: Canvas, z: Int, treadPhase: Int,
-        cx: Float, layerY: Float, pxScale: Float, isoSquash: Float,
-        cosA: Float, sinA: Float, angleDeg: Float
-    ) {
-        // Tire profile: wider in middle layers (z = 2..5), narrower at bottom/top (z = 0,1,6,7)
-        val halfLen = when (z) {
-            0, 7 -> 2.0f
-            1, 6 -> 3.3f
-            else -> 4.2f
-        }
-        val tireCol = if (((z + treadPhase) and 1) == 0) 0xFF15171B.toInt() else 0xFF262A32.toInt()
-        val rimCol = if (treadPhase == 0) 0xFF9EA8B4.toInt() else 0xFF7B8591.toInt()
-
-        val positions = arrayOf(
-            Triple(12.5f, -10.2f, wheelSteer),
-            Triple(12.5f, 10.2f, wheelSteer),
-            Triple(-11.5f, -10.2f, 0f),
-            Triple(-11.5f, 10.2f, 0f)
-        )
-        for ((wx, wy, steer) in positions) {
-            val cs = cos(steer); val ss = sin(steer)
-            fun wpt(dx: Float, dy: Float): Pair<Float, Float> {
-                val lx = wx + dx * cs - dy * ss
-                val ly = wy + dx * ss + dy * cs
-                val rx = lx * cosA - ly * sinA
-                val ry = lx * sinA + ly * cosA
-                return (cx + rx * pxScale) to (layerY + ry * pxScale * isoSquash)
-            }
-            val p0 = wpt(-halfLen, -2.0f); val p1 = wpt(halfLen, -2.0f)
-            val p2 = wpt(halfLen, 2.0f);   val p3 = wpt(-halfLen, 2.0f)
-            val path = Path().apply {
-                moveTo(p0.first, p0.second); lineTo(p1.first, p1.second)
-                lineTo(p2.first, p2.second); lineTo(p3.first, p3.second); close()
-            }
-            fillPaint.color = tireCol
-            c.drawPath(path, fillPaint)
-
-            // Alloy rim center pixel on middle wheel slices
-            if (z in 2..5) {
-                val outY = if (wy < 0) -2.1f else 2.1f
-                val inY = if (wy < 0) -1.2f else 1.2f
-                val r0 = wpt(-1.8f, inY); val r1 = wpt(1.8f, inY)
-                val r2 = wpt(1.8f, outY); val r3 = wpt(-1.8f, outY)
-                path.reset()
-                path.moveTo(r0.first, r0.second); path.lineTo(r1.first, r1.second)
-                path.lineTo(r2.first, r2.second); path.lineTo(r3.first, r3.second); path.close()
-                fillPaint.color = rimCol
-                c.drawPath(path, fillPaint)
-            }
-        }
-    }
-
-    private fun drawDynamicLightsLayer(
-        c: Canvas, z: Int, leftBlink: Boolean, rightBlink: Boolean, braking: Boolean,
-        cx: Float, layerY: Float, pxScale: Float, isoSquash: Float, cosA: Float, sinA: Float
-    ) {
-        // Front headlights (z = 9..11)
-        if (z in 9..11) {
-            val hlCol = when {
-                highBeamsOn -> 0xFFFFFFFF.toInt()
-                headlightsOn -> 0xFFFFF2BD.toInt()
-                else -> 0xFF8B96A3.toInt()
-            }
-            drawPixelRectIso(c, 19.2f, -6.5f, 20.4f, -4.3f, 0f, hlCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-            drawPixelRectIso(c, 19.2f, 4.3f, 20.4f, 6.5f, 0f, hlCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-        }
-        // Front amber turn signals (z = 7..8)
-        if (z in 7..8) {
-            val lCol = if (leftBlink) 0xFFFFB800.toInt() else 0xFF8C5310.toInt()
-            val rCol = if (rightBlink) 0xFFFFB800.toInt() else 0xFF8C5310.toInt()
-            drawPixelRectIso(c, 19.2f, -6.3f, 20.3f, -4.7f, 0f, lCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-            drawPixelRectIso(c, 19.2f, 4.7f, 20.3f, 6.3f, 0f, rCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-        }
-        // Rear rectangular JK taillights / brake lights (z = 8..11)
-        if (z in 8..11) {
-            val tailCol = when {
-                braking -> 0xFFFF2424.toInt()
-                headlightsOn || highBeamsOn -> 0xFFCC1E1E.toInt()
-                else -> 0xFF6B1717.toInt()
-            }
-            drawPixelRectIso(c, -18.2f, -10.2f, -16.8f, -8.5f, 0f, tailCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-            drawPixelRectIso(c, -18.2f, 8.5f, -16.8f, 10.2f, 0f, tailCol, cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-        }
-        // Coolant overheat red glow under hood (z = 7)
-        if (z == 7 && coolantC > 108.0) {
-            drawPixelRectIso(c, 10f, -6f, 18f, 6f, 0f, 0xFFFF3B30.toInt(), cx, layerY, pxScale, isoSquash, 0f, cosA, sinA)
-        }
-    }
-
-    private fun drawDoorSlice(
-        c: Canvas, z: Int, hingeX: Float, hingeY: Float, len: Float, openRad: Float,
-        isLeft: Boolean, hasMirror: Boolean,
-        cx: Float, layerY: Float, pxScale: Float, isoSquash: Float, cosA: Float, sinA: Float
-    ) {
-        val shade = 0.78f + (z / 23f) * 0.28f
-        val doorCol = shadeColor(bodyColor, shade)
-        val glassCol = shadeColor(0xFF33526E.toInt(), shade)
-        val trimCol = 0xFF1A1D22.toInt()
-        val thick = if (isLeft) 1.4f else -1.4f
-        val co = cos(openRad); val so = sin(openRad)
-
-        fun drawSeg(dx0: Float, dy0: Float, dx1: Float, dy1: Float, col: Int) {
-            val pts = arrayOf(dx0 to dy0, dx1 to dy0, dx1 to dy1, dx0 to dy1)
-            val path = Path()
-            pts.forEachIndexed { idx, (dx, dy) ->
-                val lx = hingeX + dx * co - dy * so
-                val ly = hingeY + dx * so + dy * co
-                val rx = lx * cosA - ly * sinA
-                val ry = lx * sinA + ly * cosA
-                val sx = cx + rx * pxScale
-                val sy = layerY + ry * pxScale * isoSquash
-                if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
-            }
-            path.close()
-            fillPaint.color = col
-            c.drawPath(path, fillPaint)
-        }
-
-        val y0 = min(0f, thick); val y1 = max(0f, thick)
-        if (z <= 13) {
-            // Solid lower door panel
-            drawSeg(-len, y0, 0f, y1, doorCol)
-            // Exterior door handle on layer 11..12
-            if (z in 11..12) {
-                val hy = if (isLeft) -0.7f else 0.7f
-                drawSeg(-len + 1.2f, min(0f, hy), -len + 3.0f, max(0f, hy), trimCol)
-            }
-        } else if (z <= 19) {
-            // Window frame pillars + translucent pixel glass
-            drawSeg(-len, y0, -len + 1.2f, y1, doorCol)
-            drawSeg(-1.2f, y0, 0f, y1, doorCol)
-            drawSeg(-len + 1.2f, y0 * 0.6f, -1.2f, y1 * 0.6f, glassCol)
-            // Side mirror on front doors (layers 14..15)
-            if (hasMirror && z in 14..15) {
-                val my0 = if (isLeft) -2.8f else 0.8f
-                val my1 = if (isLeft) -0.8f else 2.8f
-                drawSeg(-2.2f, my0, -0.5f, my1, trimCol)
-            }
-        } else {
-            // Top window frame rail (z = 20)
-            drawSeg(-len, y0, 0f, y1, doorCol)
-        }
-    }
-
-    private fun drawTailgateSlice(
-        c: Canvas, z: Int, openRad: Float, braking: Boolean,
-        cx: Float, layerY: Float, pxScale: Float, isoSquash: Float, cosA: Float, sinA: Float
-    ) {
-        // Hinged on rear-right corner (x = -17.5, y = +8.5), spans leftward to dy = -17
-        val hingeX = -17.5f; val hingeY = 8.5f
-        val co = cos(openRad); val so = sin(openRad)
-        val shade = 0.78f + (z / 23f) * 0.28f
-
-        fun drawSeg(dx0: Float, dy0: Float, dx1: Float, dy1: Float, col: Int) {
-            val pts = arrayOf(dx0 to dy0, dx1 to dy0, dx1 to dy1, dx0 to dy1)
-            val path = Path()
-            pts.forEachIndexed { idx, (dx, dy) ->
-                val lx = hingeX + dx * co - dy * so
-                val ly = hingeY + dx * so + dy * co
-                val rx = lx * cosA - ly * sinA
-                val ry = lx * sinA + ly * cosA
-                val sx = cx + rx * pxScale
-                val sy = layerY + ry * pxScale * isoSquash
-                if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
-            }
-            path.close()
-            fillPaint.color = col
-            c.drawPath(path, fillPaint)
-        }
-
-        if (z <= 13) {
-            drawSeg(-1.4f, -17f, 0f, 0f, shadeColor(bodyColor, shade))
-        } else if (z <= 20) {
-            drawSeg(-1.2f, -17f, 0f, -15f, 0xFF1F2329.toInt())
-            drawSeg(-1.2f, -2f, 0f, 0f, 0xFF1F2329.toInt())
-            drawSeg(-1.0f, -15f, -0.2f, -2f, shadeColor(0xFF33526E.toInt(), shade))
-        }
-
-        // Full-size spare tire mounted to tailgate (z = 8..16, swings out with tailgate!)
-        if (z in 8..16) {
-            val dz = abs(z - 12)
-            val halfW = when (dz) { 4 -> 2.2f; 3 -> 3.4f; else -> 4.3f }
-            val tireCol = if ((z and 1) == 0) 0xFF15171B.toInt() else 0xFF252930.toInt()
-            drawSeg(-4.6f, -8.5f - halfW, -1.4f, -8.5f + halfW, tireCol)
-            if (dz <= 2) {
-                drawSeg(-4.9f, -10.4f, -4.4f, -6.6f, 0xFF9EA8B4.toInt())
-            }
-        }
-        // Third brake light above spare tire (z = 17)
-        if (z == 17) {
-            drawSeg(-3.2f, -10.2f, -1.6f, -6.8f, if (braking) 0xFFFF2424.toInt() else 0xFF6B1717.toInt())
-        }
-    }
-
-    private fun drawPixelRectIso(
-        c: Canvas, x0: Float, y0: Float, x1: Float, y1: Float, z: Float, col: Int,
-        cx: Float, cy: Float, pxScale: Float, isoSquash: Float, sliceStep: Float,
-        cosA: Float, sinA: Float
-    ) {
-        val p0 = isoProject(x0, y0, z, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        val p1 = isoProject(x1, y0, z, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        val p2 = isoProject(x1, y1, z, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        val p3 = isoProject(x0, y1, z, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-        val path = Path().apply {
-            moveTo(p0.first, p0.second); lineTo(p1.first, p1.second)
-            lineTo(p2.first, p2.second); lineTo(p3.first, p3.second); close()
-        }
-        fillPaint.color = col
-        c.drawPath(path, fillPaint)
-    }
-
-    private fun drawParticles(
-        c: Canvas, cx: Float, cy: Float, pxScale: Float, isoSquash: Float, sliceStep: Float,
-        cosA: Float, sinA: Float, frontPass: Boolean
-    ) {
-        for (p in particles) {
-            val ry = p.x * sinA + p.y * cosA
-            val isFront = ry >= 0f
-            if (isFront != frontPass) continue
-            val (sx, sy) = isoProject(p.x, p.y, p.z, cx, cy, pxScale, isoSquash, sliceStep, cosA, sinA)
-            val t = (p.life / p.maxLife).coerceIn(0f, 1f)
-            val half = p.size * pxScale * (if (p.kind == PKind.DEBRIS) 0.55f else 0.7f + 0.9f * t)
-            fillPaint.color = p.color
-            fillPaint.alpha = when (p.kind) {
-                PKind.DUST -> ((1f - t) * 165).toInt().coerceIn(0, 255)
-                PKind.EXHAUST -> ((1f - t) * 125).toInt().coerceIn(0, 255)
-                PKind.DEBRIS -> ((1f - t * 0.4f) * 245).toInt().coerceIn(0, 255)
-            }
-            // Crisp square pixel particle!
-            c.drawRect(sx - half, sy - half, sx + half, sy + half, fillPaint)
-        }
-        fillPaint.alpha = 255
-    }
-
-    // --- Pre-bake static body slices into crisp ARGB_8888 Bitmaps ---
-    private fun ensureBakedSlices() {
-        if (bodySlices != null && bakedColor == bodyColor && bakedModel == modelType) return
-        bodySlices?.forEach { it.recycle() }
-        bakedColor = bodyColor
-        bakedModel = modelType
-        bodySlices = Array(numLayers) { z -> bakeSlice(z) }
-    }
-
-    private fun bakeSlice(z: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-        val shade = 0.78f + (z / 23f) * 0.28f
-        val body = shadeColor(bodyColor, shade)
-        val bodyEdge = shadeColor(bodyColor, shade * 0.80f)
-        val roof = shadeColor(0xFF23272F.toInt(), shade)
-        val trim = shadeColor(0xFF1D2026.toInt(), shade)
-        val fender = shadeColor(0xFF262A32.toInt(), shade)
-        val glass = shadeColor(0xFF33526E.toInt(), shade)
-        val interior = 0xFF14161A.toInt()
-        val seat = shadeColor(0xFF352E28.toInt(), shade)
-
-        fun px(lx: Int, ly: Int, col: Int) {
-            val ix = lx + sw / 2
-            val iy = ly + sh / 2
-            if (ix in 0 until sw && iy in 0 until sh) bmp.setPixel(ix, iy, col)
-        }
-
-        fun rect(x0: Int, y0: Int, x1: Int, y1: Int, col: Int, outline: Int = 0) {
-            for (x in x0..x1) for (y in y0..y1) {
-                val isEdge = outline != 0 && (x == x0 || x == x1 || y == y0 || y == y1)
-                px(x, y, if (isEdge) outline else col)
-            }
-        }
-
-        if (modelType == ModelType.GENERIC_SUV) {
-            // Sleek pixel-stacked SUV fallback
-            if (z in 4..12) rect(-18, -9, 19, 9, body, bodyEdge)
-            if (z in 4..6) { rect(19, -10, 21, 10, trim); rect(-20, -10, -18, 10, trim) }
-            if (z in 13..19) {
-                val frontX = 9 - (z - 13) / 2
-                rect(-15, -8, frontX, 8, glass)
-                rect(-15, -8, -14, 8, body)
-                rect(frontX, -8, frontX, 8, body)
-            }
-            if (z in 20..21) rect(-15, -8, 5, 8, body, bodyEdge)
-            return bmp
-        }
-
-        // --- Accurate 2015 Jeep Wrangler JK Unlimited Slices ---
-
-        // Undercarriage frame, bumpers, side steps & exhaust (z = 4..6)
-        if (z in 4..5) {
-            rect(-17, -7, 18, 7, trim)
-            // Sahara side step bars
-            rect(-6, -11, 7, -9, trim)
-            rect(-6, 9, 7, 11, trim)
-            // Exhaust tip
-            rect(-20, -7, -17, -6, 0xFF565E68.toInt())
-        }
-        if (z in 4..6) {
-            // Front JK bumper + tow hooks + fog light housings
-            rect(19, -11, 22, 11, trim)
-            if (z == 6) {
-                rect(20, -4, 21, -3, 0xFF4A505A.toInt())
-                rect(20, 3, 21, 4, 0xFF4A505A.toInt())
-            }
-            // Rear JK bumper
-            rect(-20, -11, -17, 11, trim)
-        }
-
-        // Trapezoidal Wrangler Fender Flares (z = 6..10)
-        if (z in 6..10) {
-            val fw = if (z <= 8) 5 else 4
-            // Front flares
-            rect(12 - fw, -12, 12 + fw, -9, fender)
-            rect(12 - fw, 9, 12 + fw, 12, fender)
-            // Rear flares
-            rect(-12 - fw, -12, -12 + fw, -9, fender)
-            rect(-12 - fw, 9, -12 + fw, 12, fender)
-        }
-
-        // Tapered Jeep Hood + 7-Slot Front Grille (z = 6..13)
-        if (z in 6..13) {
-            for (x in 7..19) {
-                val halfW = if (x >= 16) 7 else if (x >= 12) 8 else 9
-                for (y in -halfW..halfW) {
-                    val isEdge = (x == 19 || abs(y) == halfW)
-                    px(x, y, if (isEdge) bodyEdge else body)
+    /** Adds a crisp 1-pixel dark outline around the rendered vehicle silhouette. */
+    private fun applyPixelOutline(bmp: Bitmap) {
+        val w = bufW; val h = bufH
+        bmp.getPixels(pxSrc, 0, w, 0, 0, w, h)
+        System.arraycopy(pxSrc, 0, pxDst, 0, w * h)
+        val outline = 0xFF0A0D12.toInt()
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val idx = row + x
+                if ((pxSrc[idx] ushr 24) == 0) {
+                    if (((pxSrc[idx - 1] or pxSrc[idx + 1] or pxSrc[idx - w] or pxSrc[idx + w]) ushr 24) > 120) {
+                        pxDst[idx] = outline
+                    }
                 }
             }
-            // Vertical slatted Jeep front grille across x = 19, z = 7..12
-            if (z in 7..12) {
-                for (sy in -4..4) {
-                    px(19, sy, if ((sy and 1) == 0) 0xFF0C0E12.toInt() else body)
-                }
-            }
-            // Hood power bulge on top layer (z = 13)
-            if (z == 13) {
-                rect(9, -4, 17, 4, shadeColor(bodyColor, shade * 1.06f))
-                rect(7, -8, 8, 8, trim) // cowl vent strip
-            }
         }
-
-        // Main Cabin Tub, Rear Quarters, B-Pillars & Interior (z = 6..13)
-        if (z in 6..13) {
-            // Interior floor (z = 6)
-            if (z == 6) rect(-16, -9, 7, 9, interior)
-            // Rear quarter panels behind rear doors
-            rect(-17, -10, -10, -9, body, bodyEdge)
-            rect(-17, 9, -10, 10, body, bodyEdge)
-            // Lower sills under doors (z = 6)
-            if (z == 6) {
-                rect(-10, -10, 7, -9, bodyEdge)
-                rect(-10, 9, 7, 10, bodyEdge)
-            }
-            // B-pillars between front and rear doors
-            rect(-3, -10, -2, -9, trim)
-            rect(-3, 9, -2, 10, trim)
-            // Dashboard & steering wheel (z = 9..12)
-            if (z in 9..12) {
-                rect(4, -8, 7, 8, 0xFF1F232A.toInt())
-                if (z in 10..12) rect(2, -6, 3, -3, 0xFF0E1014.toInt()) // steering wheel
-            }
-            // Front bucket seats (z = 7..13)
-            if (z == 7 || z == 8) {
-                rect(-1, -7, 3, -2, seat)
-                rect(-1, 2, 3, 7, seat)
-            } else if (z in 9..13) {
-                rect(-1, -7, 0, -2, seat)
-                rect(-1, 2, 0, 7, seat)
-            }
-            // Rear bench seat (z = 7..13)
-            if (z == 7 || z == 8) rect(-10, -7, -6, 7, seat)
-            else if (z in 9..13) rect(-11, -7, -10, 7, seat)
-        }
-
-        // Upper Cabin: Windshield, Sport Roll Bar, Rear Cargo Hardtop & Windows (z = 14..20)
-        if (z in 14..20) {
-            // Slightly slanted upright Jeep windshield
-            val wx = 7 - (z - 14) / 2
-            rect(wx, -9, wx + 1, 9, body, bodyEdge)
-            if (z in 15..19) {
-                rect(wx, -7, wx + 1, 7, glass)
-                // Crisp pixel windshield reflection gleam
-                px(wx + 1, -5 + (z - 15), 0xFF6B9AC4.toInt())
-            }
-            // B-pillars & Sport Roll Bar
-            rect(-3, -10, -2, -9, trim)
-            rect(-3, 9, -2, 10, trim)
-            if (z == 20) rect(-3, -9, -2, 9, trim) // roll bar crossbar
-            // Rear hardtop pillars & cargo side windows
-            rect(-17, -10, -15, -9, roof)
-            rect(-11, -10, -10, -9, roof)
-            rect(-15, -10, -11, -9, glass)
-            rect(-17, 9, -15, 10, roof)
-            rect(-11, 9, -10, 10, roof)
-            rect(-15, 9, -11, 10, glass)
-        }
-
-        // Freedom Top Matte-Black Hardtop Roof (z = 21..23)
-        if (z in 21..23) {
-            val inset = if (z == 23) 1 else 0
-            rect(-17 + inset, -10 + inset, 4 - inset, 10 - inset, roof, 0xFF15181E.toInt())
-            if (z == 22) {
-                // Freedom panel seam line
-                rect(-2, -9, -2, 9, 0xFF15181E.toInt())
-            }
-        }
-
-        return bmp
+        bmp.setPixels(pxDst, 0, w, 0, 0, w, h)
     }
 
     private fun drawHud(c: Canvas, w: Float, h: Float) {
@@ -762,12 +388,12 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         c.drawText("$cool  ·  $gStr", w - pad - 10 * d, y, hudText)
 
         hudDim.textAlign = Paint.Align.LEFT
-        c.drawText("Drag to rotate · Double-tap to reset", pad + 4 * d, h - 8 * d, hudDim)
+        c.drawText("Drag to orbit · Double-tap to reset", pad + 4 * d, h - 8 * d, hudDim)
     }
 
     private fun stepSimulation(dt: Float) {
         if (autoOrbit) {
-            camYaw += dt * 0.40f
+            camYaw += dt * 0.38f
         } else {
             targetYaw?.let { ty ->
                 val diff = ty - camYaw
@@ -792,34 +418,36 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
         // Wheel spin & road scroll
         val mps = (speedKph / 3.6).toFloat().coerceAtLeast(0f)
         wheelSpin += (mps / 0.41f) * dt
-        roadOffset = (roadOffset + mps * 2.2f * dt) % 14f
+        roadOffset = (roadOffset + mps * dt) % 2.0f
 
-        // Pitch squat/dive & steering
-        val targetPitchBody = (-accelG.toFloat() * 1.4f).coerceIn(-1.2f, 1.2f)
+        // Suspension pitch & steering
+        val targetPitchBody = (-accelG.toFloat() * 0.09f).coerceIn(-0.07f, 0.07f)
         pitchAnim += (targetPitchBody - pitchAnim) * min(1f, dt * 8f)
         wheelSteer += (steerTarget - wheelSteer) * min(1f, dt * 6f)
+        val targetRoll = (-wheelSteer * (mps / 18f).coerceAtMost(1f) * 0.08f).coerceIn(-0.06f, 0.06f)
+        rollAnim += (targetRoll - rollAnim) * min(1f, dt * 6f)
 
-        // Emit pixel dust clouds & gravel debris when driving
+        // Emit pixel dust & gravel debris when driving
         if (mps > 1.2f) {
-            val intensity = (mps / 14f).coerceIn(0.3f, 2.8f) + (throttlePct.toFloat() / 100f) * 0.6f
-            dustAccum += dt * 16f * intensity
+            val intensity = (mps / 14f).coerceIn(0.25f, 2.8f) + (throttlePct.toFloat() / 100f) * 0.6f
+            dustAccum += dt * 15f * intensity
             while (dustAccum >= 1f && particles.size < 115) {
                 dustAccum -= 1f
-                val side = if (Random.nextBoolean()) -10.5f else 10.5f
-                val xPos = if (Random.nextFloat() < 0.78f) -15.5f else 9.0f
+                val side = if (Random.nextBoolean()) -0.88f else 0.88f
+                val zPos = if (Random.nextFloat() < 0.78f) -1.55f else 1.20f
                 particles.add(
                     Particle(
-                        x = xPos - Random.nextFloat() * 2.5f,
-                        y = side + (Random.nextFloat() - 0.5f) * 3.0f,
-                        z = 1.0f + Random.nextFloat() * 1.5f,
-                        vx = -(mps * 1.8f + 6f + Random.nextFloat() * 8f),
-                        vy = (Random.nextFloat() - 0.5f) * 4f + (if (side < 0) -1.5f else 1.5f),
-                        vz = 2.5f + Random.nextFloat() * 4.0f,
-                        size = 1.4f + Random.nextFloat() * 1.2f,
+                        x = side + (Random.nextFloat() - 0.5f) * 0.30f,
+                        y = 0.08f + Random.nextFloat() * 0.12f,
+                        z = zPos - Random.nextFloat() * 0.25f,
+                        vx = (Random.nextFloat() - 0.5f) * 0.6f + (if (side < 0) -0.25f else 0.25f),
+                        vy = 0.35f + Random.nextFloat() * 0.55f,
+                        vz = -(mps * 0.48f + 1.2f + Random.nextFloat() * 1.4f),
+                        size = 0.11f + Random.nextFloat() * 0.10f,
                         life = 0f,
-                        maxLife = 0.55f + Random.nextFloat() * 0.45f,
+                        maxLife = 0.60f + Random.nextFloat() * 0.45f,
                         kind = PKind.DUST,
-                        color = if (Random.nextBoolean()) 0xFFB09A7E.toInt() else 0xFF8E7A62.toInt()
+                        color = if (Random.nextBoolean()) 0xFFB09A7E.toInt() else 0xFF8C7A64.toInt()
                     )
                 )
             }
@@ -827,16 +455,16 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             debrisAccum += dt * 10f * intensity
             while (debrisAccum >= 1f && particles.size < 115) {
                 debrisAccum -= 1f
-                val side = if (Random.nextBoolean()) -10.5f else 10.5f
+                val side = if (Random.nextBoolean()) -0.88f else 0.88f
                 particles.add(
                     Particle(
-                        x = -16.0f,
-                        y = side + (Random.nextFloat() - 0.5f) * 2.5f,
-                        z = 1.2f,
-                        vx = -(mps * 2.1f + 9f + Random.nextFloat() * 10f),
-                        vy = (Random.nextFloat() - 0.5f) * 6f,
-                        vz = 8f + Random.nextFloat() * 10f * intensity.coerceAtMost(1.8f),
-                        size = 0.75f + Random.nextFloat() * 0.55f,
+                        x = side + (Random.nextFloat() - 0.5f) * 0.22f,
+                        y = 0.10f,
+                        z = -1.62f,
+                        vx = (Random.nextFloat() - 0.5f) * 0.9f,
+                        vy = 1.2f + Random.nextFloat() * 1.4f * intensity.coerceAtMost(1.8f),
+                        vz = -(mps * 0.55f + 1.8f + Random.nextFloat() * 2.0f),
+                        size = 0.055f + Random.nextFloat() * 0.035f,
                         life = 0f,
                         maxLife = 0.45f + Random.nextFloat() * 0.30f,
                         kind = PKind.DEBRIS,
@@ -846,20 +474,20 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             }
         }
 
-        // Exhaust pixel puffs
+        // Exhaust puffs
         if (rpm > 350) {
             exhaustAccum += dt * (3f + (rpm.toFloat() / 1200f))
             while (exhaustAccum >= 1f && particles.size < 115) {
                 exhaustAccum -= 1f
                 particles.add(
                     Particle(
-                        x = -20.5f,
-                        y = -6.5f + (Random.nextFloat() - 0.5f) * 0.8f,
-                        z = 4.0f,
-                        vx = -(4f + mps * 1.1f),
-                        vy = -1.2f + (Random.nextFloat() - 0.5f) * 1.5f,
-                        vz = 2.5f + Random.nextFloat() * 2.0f,
-                        size = 0.9f + Random.nextFloat() * 0.5f,
+                        x = -0.62f + (Random.nextFloat() - 0.5f) * 0.05f,
+                        y = 0.34f,
+                        z = -2.08f,
+                        vx = -0.15f + (Random.nextFloat() - 0.5f) * 0.18f,
+                        vy = 0.28f + Random.nextFloat() * 0.25f,
+                        vz = -(0.8f + mps * 0.35f),
+                        size = 0.07f + Random.nextFloat() * 0.04f,
                         life = 0f,
                         maxLife = 0.50f + Random.nextFloat() * 0.30f,
                         kind = PKind.EXHAUST,
@@ -869,7 +497,6 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
             }
         }
 
-        // Step particles
         var i = particles.size - 1
         while (i >= 0) {
             val p = particles[i]
@@ -881,15 +508,416 @@ class Vehicle3DView(ctx: Context) : View(ctx) {
                 p.y += p.vy * dt
                 p.z += p.vz * dt
                 if (p.kind == PKind.DEBRIS) {
-                    p.vz -= 36f * dt
-                    if (p.z < 0.2f) { p.z = 0.2f; p.vz = -p.vz * 0.25f }
+                    p.vy -= 5.8f * dt
+                    if (p.y < 0.02f) { p.y = 0.02f; p.vy = -p.vy * 0.25f }
                 } else {
-                    p.vz += 1.0f * dt
-                    p.vx *= (1f - dt * 0.9f)
+                    p.vy += 0.15f * dt
+                    p.vz *= (1f - dt * 0.9f)
                 }
             }
             i--
         }
+    }
+
+    // --- Ground trail, shadow & headlight beams ---
+    private fun buildGround() {
+        val trailW = 2.6f
+        val segLen = 2.0f
+        for (k in -4..4) {
+            val z0 = k * segLen - roadOffset
+            val z1 = z0 + segLen
+            val col = if ((k and 1) == 0) 0xFF2B2621.toInt() else 0xFF25211D.toInt()
+            groundFaces.add(Face(arrayOf(V3(-trailW, 0f, z0), V3(trailW, 0f, z0), V3(trailW, 0f, z1), V3(-trailW, 0f, z1)), col, unlit = true))
+            for (tx in floatArrayOf(-0.88f, 0.88f)) {
+                groundFaces.add(Face(arrayOf(V3(tx - 0.22f, 0.005f, z0), V3(tx + 0.22f, 0.005f, z0), V3(tx + 0.22f, 0.005f, z1), V3(tx - 0.22f, 0.005f, z1)), 0xFF1D1916.toInt(), unlit = true))
+            }
+            val sideCol = 0xFF352F27.toInt()
+            groundFaces.add(Face(arrayOf(V3(-trailW - 1.6f, 0f, z0), V3(-trailW, 0f, z0), V3(-trailW, 0f, z1), V3(-trailW - 1.6f, 0f, z1)), sideCol, unlit = true))
+            groundFaces.add(Face(arrayOf(V3(trailW, 0f, z0), V3(trailW + 1.6f, 0f, z0), V3(trailW + 1.6f, 0f, z1), V3(trailW, 0f, z1)), sideCol, unlit = true))
+        }
+        // Crisp dark ground shadow under Jeep
+        groundFaces.add(Face(arrayOf(V3(-1.05f, 0.01f, -2.05f), V3(1.05f, 0.01f, -2.05f), V3(1.05f, 0.01f, 2.20f), V3(-1.05f, 0.01f, 2.20f)), 0xFF0B0C0F.toInt(), unlit = true, alpha = 175))
+
+        // Headlight beams projected onto trail
+        if (headlightsOn || highBeamsOn) {
+            val beamLen = if (highBeamsOn) 4.4f else 2.8f
+            val beamSpread = if (highBeamsOn) 0.95f else 0.65f
+            val beamAlpha = if (highBeamsOn) 95 else 60
+            val beamCol = if (highBeamsOn) 0xFFEAF6FF.toInt() else 0xFFFFF1C1.toInt()
+            for (sx in floatArrayOf(-0.52f, 0.52f)) {
+                groundFaces.add(Face(arrayOf(
+                    V3(sx - 0.10f, 0.03f, 2.08f),
+                    V3(sx + 0.10f, 0.03f, 2.08f),
+                    V3(sx + beamSpread, 0.03f, 2.08f + beamLen),
+                    V3(sx - beamSpread, 0.03f, 2.08f + beamLen)
+                ), beamCol, unlit = true, alpha = beamAlpha))
+            }
+        }
+    }
+
+    // --- Solid Watertight 2015 Jeep Wrangler JK Unlimited ---
+    private fun buildJeepJK(bodyYOff: Float, nowNs: Long) {
+        val body = bodyColor
+        val roof = 0xFF21252C.toInt()
+        val trim = 0xFF1A1D22.toInt()
+        val fender = 0xFF252930.toInt()
+        val glass = 0xFF33526E.toInt()
+        val interior = 0xFF14161A.toInt()
+        val seat = 0xFF332D27.toInt()
+        val blinkOn = ((nowNs / 380_000_000L) % 2L == 0L)
+        val leftBlink = (hazardsOn || blinkLeftOn) && blinkOn
+        val rightBlink = (hazardsOn || blinkRightOn) && blinkOn
+        val braking = brakeOn || accelG < -0.08
+
+        fun xf(p: V3): V3 {
+            val cy = p.y - 0.55f
+            val cz = p.z
+            val cp = cos(pitchAnim); val sp = sin(pitchAnim)
+            val y1 = cy * cp - cz * sp
+            val z1 = cy * sp + cz * cp
+            val cr = cos(rollAnim); val sr = sin(rollAnim)
+            val x2 = p.x * cr - y1 * sr
+            val y2 = p.x * sr + y1 * cr + 0.55f + bodyYOff
+            return V3(x2, y2, z1)
+        }
+
+        fun addBodyBox(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, col: Int, unlit: Boolean = false) {
+            addBoxTransformed(x0, y0, z0, x1, y1, z1, col, unlit, ::xf)
+        }
+
+        // 1. Undercarriage, Sahara side steps & exhaust
+        addBodyBox(-0.76f, 0.38f, -1.92f, 0.76f, 0.52f, 2.02f, trim)
+        addBodyBox(-0.96f, 0.36f, -0.92f, -0.78f, 0.43f, 0.85f, trim)
+        addBodyBox(0.78f, 0.36f, -0.92f, 0.96f, 0.43f, 0.85f, trim)
+        addBodyBox(-0.68f, 0.31f, -2.08f, -0.56f, 0.39f, -1.78f, 0xFF525862.toInt())
+
+        // 2. Tapered Jeep Hood + Cowl
+        addFrustum(frontX = 0.68f, backX = 0.82f, y0 = 0.52f, y1 = 1.12f, zFront = 2.04f, zBack = 0.82f, col = body, xf = ::xf)
+        addBodyBox(-0.42f, 1.12f, 0.92f, 0.42f, 1.16f, 1.92f, body)
+        addBodyBox(-0.76f, 1.11f, 0.72f, 0.76f, 1.15f, 0.84f, trim)
+        if (coolantC > 108.0) {
+            addBodyBox(-0.55f, 0.50f, 1.25f, 0.55f, 0.54f, 1.95f, 0xFFFF3B30.toInt(), unlit = true)
+        }
+
+        // 3. Iconic 7-Slot Front Grille + Round Headlights + Amber Turn Signals
+        addBodyBox(-0.69f, 0.55f, 2.03f, 0.69f, 1.10f, 2.08f, body)
+        for (s in -3..3) {
+            val sx = s * 0.105f
+            addBodyBox(sx - 0.028f, 0.64f, 2.075f, sx + 0.028f, 1.03f, 2.095f, 0xFF0C0E12.toInt(), unlit = true)
+        }
+        val hlCol = when {
+            highBeamsOn -> 0xFFFFFFFF.toInt()
+            headlightsOn -> 0xFFFFF2C4.toInt()
+            else -> 0xFF96A2B0.toInt()
+        }
+        for (sx in floatArrayOf(-0.52f, 0.52f)) {
+            addOctagonZ(sx, 0.89f, 2.088f, 0.118f, trim, unlit = false, xf = ::xf)
+            addOctagonZ(sx, 0.89f, 2.096f, 0.094f, hlCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+            val isBlink = if (sx < 0) leftBlink else rightBlink
+            val turnCol = if (isBlink) 0xFFFFB000.toInt() else 0xFF995A10.toInt()
+            addOctagonZ(sx, 0.67f, 2.094f, 0.055f, turnCol, unlit = isBlink, xf = ::xf)
+        }
+
+        // 4. Front Bumper with Tow Hooks & Fog Lights
+        addBodyBox(-0.92f, 0.40f, 2.06f, 0.92f, 0.58f, 2.27f, trim)
+        addBodyBox(-0.32f, 0.57f, 2.12f, -0.22f, 0.64f, 2.22f, 0xFF424852.toInt())
+        addBodyBox(0.22f, 0.57f, 2.12f, 0.32f, 0.64f, 2.22f, 0xFF424852.toInt())
+        val fogCol = if (headlightsOn || highBeamsOn) 0xFFFFE7A3.toInt() else 0xFF5A636E.toInt()
+        addOctagonZ(-0.56f, 0.49f, 2.278f, 0.055f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+        addOctagonZ(0.56f, 0.49f, 2.278f, 0.055f, fogCol, unlit = headlightsOn || highBeamsOn, xf = ::xf)
+
+        // 5. Trapezoidal Wrangler Fender Flares
+        for (side in floatArrayOf(-1f, 1f)) {
+            val xIn = side * 0.72f; val xOut = side * 1.03f
+            addFenderFlare(xIn, xOut, zCenter = 1.42f, halfW = 0.50f, yTop = 0.96f, yBot = 0.56f, col = fender, xf = ::xf)
+            addFenderFlare(xIn, xOut, zCenter = -1.35f, halfW = 0.48f, yTop = 0.98f, yBot = 0.56f, col = fender, xf = ::xf)
+        }
+
+        // 6. Interior Tub, Dash, Steering Wheel, Seats & Sport Roll Bar
+        addBodyBox(-0.78f, 0.50f, -1.84f, 0.78f, 0.58f, 0.80f, interior)
+        addBodyBox(-0.76f, 0.82f, 0.46f, 0.76f, 1.08f, 0.80f, 0xFF1F232A.toInt())
+        addOctagonZ(-0.40f, 1.02f, 0.43f, 0.14f, 0xFF0E1014.toInt(), unlit = false, xf = ::xf)
+        for (sx in floatArrayOf(-0.40f, 0.40f)) {
+            addBodyBox(sx - 0.21f, 0.60f, -0.05f, sx + 0.21f, 0.72f, 0.34f, seat)
+            addBodyBox(sx - 0.20f, 0.72f, -0.08f, sx + 0.20f, 1.28f, 0.04f, seat)
+        }
+        addBodyBox(-0.68f, 0.62f, -1.05f, 0.68f, 0.74f, -0.62f, seat)
+        addBodyBox(-0.68f, 0.74f, -1.12f, 0.68f, 1.24f, -0.98f, seat)
+        addBodyBox(-0.76f, 1.12f, -0.14f, -0.68f, 1.74f, -0.06f, trim)
+        addBodyBox(0.68f, 1.12f, -0.14f, 0.76f, 1.74f, -0.06f, trim)
+        addBodyBox(-0.76f, 1.68f, -0.14f, 0.76f, 1.75f, -0.06f, trim)
+
+        // 7. Rear Quarters, Rocker Sills & B-Pillars
+        addBodyBox(-0.85f, 0.52f, -1.86f, -0.76f, 1.14f, -0.92f, body)
+        addBodyBox(0.76f, 0.52f, -1.86f, 0.85f, 1.14f, -0.92f, body)
+        addBodyBox(-0.85f, 0.50f, -0.92f, -0.77f, 0.60f, 0.82f, body)
+        addBodyBox(0.77f, 0.50f, -0.92f, 0.85f, 0.60f, 0.82f, body)
+        addBodyBox(-0.85f, 0.60f, -0.10f, -0.78f, 1.80f, -0.02f, trim)
+        addBodyBox(0.78f, 0.60f, -0.10f, 0.85f, 1.80f, -0.02f, trim)
+
+        // 8. Upright Windshield + Freedom Top Hardtop Roof
+        addSlantedWindshield(0.82f, 1.12f, 1.81f, 0.82f, 0.54f, body, glass, ::xf)
+        addBodyBox(-0.83f, 1.77f, -1.82f, 0.83f, 1.85f, 0.56f, roof)
+        addBodyBox(-0.84f, 1.72f, -0.92f, -0.76f, 1.82f, 0.56f, roof)
+        addBodyBox(0.76f, 1.72f, -0.92f, 0.84f, 1.82f, 0.56f, roof)
+        addBodyBox(-0.84f, 1.14f, -1.84f, -0.77f, 1.78f, -1.66f, roof)
+        addBodyBox(-0.84f, 1.14f, -1.04f, -0.77f, 1.78f, -0.92f, roof)
+        addBodyBox(-0.82f, 1.18f, -1.68f, -0.78f, 1.73f, -1.02f, glass)
+        addBodyBox(0.77f, 1.14f, -1.84f, 0.84f, 1.78f, -1.66f, roof)
+        addBodyBox(0.77f, 1.14f, -1.04f, 0.84f, 1.78f, -0.92f, roof)
+        addBodyBox(0.78f, 1.18f, -1.68f, 0.82f, 1.73f, -1.02f, glass)
+
+        // 9. Articulated Doors (FL, FR, RL, RR) & Rear Swing-Gate + Spare Tire
+        buildDoor(-0.85f, 0.78f, 0.82f, animFL, true, true, body, glass, trim, ::xf)
+        buildDoor(0.85f, 0.78f, 0.82f, -animFR, false, true, body, glass, trim, ::xf)
+        buildDoor(-0.85f, -0.10f, 0.80f, animRL, true, false, body, glass, trim, ::xf)
+        buildDoor(0.85f, -0.10f, 0.80f, -animRR, false, false, body, glass, trim, ::xf)
+        buildTailgate(-animGate, body, roof, glass, trim, ::xf)
+
+        // 10. Rear Bumper & Rectangular JK Taillights
+        addBodyBox(-0.92f, 0.40f, -2.06f, 0.92f, 0.56f, -1.84f, trim)
+        val tailCol = when {
+            braking -> 0xFFFF2424.toInt()
+            headlightsOn || highBeamsOn -> 0xFFCC1E1E.toInt()
+            else -> 0xFF6E1616.toInt()
+        }
+        val tailUnlit = braking || headlightsOn || highBeamsOn
+        addBodyBox(-0.88f, 0.62f, -1.91f, -0.78f, 0.90f, -1.82f, tailCol, unlit = tailUnlit)
+        addBodyBox(0.78f, 0.62f, -1.91f, 0.88f, 0.90f, -1.82f, tailCol, unlit = tailUnlit)
+        if (leftBlink) addBodyBox(-0.89f, 0.58f, -1.92f, -0.78f, 0.65f, -1.83f, 0xFFFFB000.toInt(), unlit = true)
+        if (rightBlink) addBodyBox(0.78f, 0.58f, -1.92f, 0.89f, 0.65f, -1.83f, 0xFFFFB000.toInt(), unlit = true)
+
+        // 11. 4 Spinning Off-Road Wheels
+        buildWheel(-0.88f, 0.41f, 1.42f, 0.41f, 0.28f, wheelSteer, wheelSpin)
+        buildWheel(0.88f, 0.41f, 1.42f, 0.41f, 0.28f, wheelSteer, wheelSpin)
+        buildWheel(-0.88f, 0.41f, -1.35f, 0.41f, 0.28f, 0f, wheelSpin)
+        buildWheel(0.88f, 0.41f, -1.35f, 0.41f, 0.28f, 0f, wheelSpin)
+    }
+
+    private fun buildGenericSuv(bodyYOff: Float, nowNs: Long) {
+        val body = bodyColor
+        val trim = 0xFF1A1D22.toInt()
+        val glass = 0xFF33526E.toInt()
+        val braking = brakeOn || accelG < -0.08
+        val hlCol = when {
+            highBeamsOn -> 0xFFFFFFFF.toInt()
+            headlightsOn -> 0xFFFFF2C4.toInt()
+            else -> 0xFF96A2B0.toInt()
+        }
+        fun xf(p: V3): V3 {
+            val cy = p.y - 0.5f; val cz = p.z
+            val cp = cos(pitchAnim); val sp = sin(pitchAnim)
+            return V3(p.x, cy * cp - cz * sp + 0.5f + bodyYOff, cy * sp + cz * cp)
+        }
+        addBoxTransformed(-0.84f, 0.34f, -1.95f, 0.84f, 0.96f, 2.02f, body, false, ::xf)
+        addBoxTransformed(-0.76f, 0.96f, -1.55f, 0.76f, 1.56f, 0.55f, body, false, ::xf)
+        addSlantedWindshield(0.75f, 0.96f, 1.54f, 0.95f, 0.52f, body, glass, ::xf)
+        addBoxTransformed(-0.86f, 0.30f, 1.98f, 0.86f, 0.50f, 2.12f, trim, false, ::xf)
+        addBoxTransformed(-0.86f, 0.30f, -2.08f, 0.86f, 0.50f, -1.94f, trim, false, ::xf)
+        addBoxTransformed(-0.74f, 0.66f, 2.01f, -0.44f, 0.84f, 2.06f, hlCol, headlightsOn || highBeamsOn, ::xf)
+        addBoxTransformed(0.44f, 0.66f, 2.01f, 0.74f, 0.84f, 2.06f, hlCol, headlightsOn || highBeamsOn, ::xf)
+        val tailCol = if (braking) 0xFFFF2424.toInt() else if (headlightsOn) 0xFFCC1E1E.toInt() else 0xFF6E1616.toInt()
+        addBoxTransformed(-0.76f, 0.68f, -1.99f, -0.44f, 0.86f, -1.94f, tailCol, braking || headlightsOn, ::xf)
+        addBoxTransformed(0.44f, 0.68f, -1.99f, 0.76f, 0.86f, -1.94f, tailCol, braking || headlightsOn, ::xf)
+        buildDoor(-0.85f, 0.82f, 0.85f, animFL, true, true, body, glass, trim, ::xf)
+        buildDoor(0.85f, 0.82f, 0.85f, -animFR, false, true, body, glass, trim, ::xf)
+        buildDoor(-0.85f, -0.06f, 0.80f, animRL, true, false, body, glass, trim, ::xf)
+        buildDoor(0.85f, -0.06f, 0.80f, -animRR, false, false, body, glass, trim, ::xf)
+        buildWheel(-0.84f, 0.36f, 1.32f, 0.36f, 0.24f, wheelSteer, wheelSpin)
+        buildWheel(0.84f, 0.36f, 1.32f, 0.36f, 0.24f, wheelSteer, wheelSpin)
+        buildWheel(-0.84f, 0.36f, -1.30f, 0.36f, 0.24f, 0f, wheelSpin)
+        buildWheel(0.84f, 0.36f, -1.30f, 0.36f, 0.24f, 0f, wheelSpin)
+    }
+
+    // --- Articulated Sub-Mesh Builders ---
+
+    private fun buildDoor(
+        hingeX: Float, hingeZ: Float, length: Float, angle: Float,
+        isLeft: Boolean, hasMirror: Boolean,
+        bodyCol: Int, glassCol: Int, trimCol: Int, xf: (V3) -> V3
+    ) {
+        val ca = cos(angle); val sa = sin(angle)
+        val thick = if (isLeft) 0.06f else -0.06f
+        fun dxf(lx: Float, ly: Float, lz: Float): V3 {
+            val rx = lx * ca + lz * sa
+            val rz = -lx * sa + lz * ca
+            return xf(V3(hingeX + rx, ly, hingeZ + rz))
+        }
+        val x0 = min(0f, thick); val x1 = max(0f, thick)
+        addBoxTransformed(x0, 0.60f, -length, x1, 1.14f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.14f, -length, x1, 1.72f, -length + 0.06f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.14f, -0.06f, x1, 1.72f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(x0, 1.66f, -length, x1, 1.73f, 0f, bodyCol, false) { p -> dxf(p.x, p.y, p.z) }
+        val gx = thick * 0.5f
+        vehicleFaces.add(Face(arrayOf(
+            dxf(gx, 1.16f, -0.06f), dxf(gx, 1.16f, -length + 0.06f),
+            dxf(gx, 1.66f, -length + 0.06f), dxf(gx, 1.66f, -0.06f)
+        ), glassCol, alpha = 210))
+        val outX = if (isLeft) -0.025f else 0.025f
+        addBoxTransformed(min(0f, outX), 1.00f, -length + 0.10f, max(0f, outX), 1.06f, -length + 0.24f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(min(0f, outX), 0.72f, -0.10f, max(0f, outX), 0.78f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        addBoxTransformed(min(0f, outX), 1.02f, -0.10f, max(0f, outX), 1.08f, -0.02f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        if (hasMirror) {
+            val mx0 = if (isLeft) -0.22f else 0.04f
+            val mx1 = if (isLeft) -0.04f else 0.22f
+            addBoxTransformed(mx0, 1.16f, -0.20f, mx1, 1.32f, -0.08f, trimCol, false) { p -> dxf(p.x, p.y, p.z) }
+        }
+    }
+
+    private fun buildTailgate(angle: Float, bodyCol: Int, roofCol: Int, glassCol: Int, trimCol: Int, xf: (V3) -> V3) {
+        val hingeX = 0.76f; val hingeZ = -1.85f
+        val ca = cos(angle); val sa = sin(angle)
+        fun txf(lx: Float, ly: Float, lz: Float): V3 {
+            val rx = lx * ca + lz * sa
+            val rz = -lx * sa + lz * ca
+            return xf(V3(hingeX + rx, ly, hingeZ + rz))
+        }
+        addBoxTransformed(-1.52f, 0.56f, -0.06f, 0f, 1.16f, 0f, bodyCol, false) { p -> txf(p.x, p.y, p.z) }
+        addBoxTransformed(-1.52f, 1.16f, -0.05f, 0f, 1.76f, 0f, roofCol, false) { p -> txf(p.x, p.y, p.z) }
+        vehicleFaces.add(Face(arrayOf(
+            txf(-1.40f, 1.22f, -0.06f), txf(-0.12f, 1.22f, -0.06f),
+            txf(-0.12f, 1.70f, -0.06f), txf(-1.40f, 1.70f, -0.06f)
+        ), glassCol, alpha = 220))
+        val spX = -0.76f; val spY = 1.00f; val spZ0 = -0.06f; val spZ1 = -0.34f
+        val segs = 10; val r = 0.39f; val rimR = 0.21f
+        val tireCol = 0xFF17191D.toInt(); val rimCol = 0xFF9AA3AE.toInt()
+        for (i in 0 until segs) {
+            val a0 = (i * 2 * PI / segs).toFloat()
+            val a1 = ((i + 1) * 2 * PI / segs).toFloat()
+            val c0 = cos(a0); val s0 = sin(a0); val c1 = cos(a1); val s1 = sin(a1)
+            vehicleFaces.add(Face(arrayOf(
+                txf(spX + c0 * r, spY + s0 * r, spZ0),
+                txf(spX + c1 * r, spY + s1 * r, spZ0),
+                txf(spX + c1 * r, spY + s1 * r, spZ1),
+                txf(spX + c0 * r, spY + s0 * r, spZ1)
+            ), if ((i and 1) == 0) tireCol else 0xFF23272E.toInt()))
+            vehicleFaces.add(Face(arrayOf(
+                txf(spX + c0 * rimR, spY + s0 * rimR, spZ1),
+                txf(spX + c1 * rimR, spY + s1 * rimR, spZ1),
+                txf(spX + c1 * r, spY + s1 * r, spZ1),
+                txf(spX + c0 * r, spY + s0 * r, spZ1)
+            ), tireCol))
+            vehicleFaces.add(Face(arrayOf(
+                txf(spX, spY, spZ1 - 0.01f),
+                txf(spX + c0 * rimR, spY + s0 * rimR, spZ1 - 0.01f),
+                txf(spX + c1 * rimR, spY + s1 * rimR, spZ1 - 0.01f)
+            ), if ((i and 1) == 0) rimCol else 0xFF6B737E.toInt()))
+        }
+        val brakeCol = if (brakeOn || accelG < -0.08) 0xFFFF2424.toInt() else 0xFF6E1616.toInt()
+        addBoxTransformed(-0.90f, 1.40f, -0.22f, -0.62f, 1.47f, -0.14f, brakeCol, brakeOn || accelG < -0.08) { p -> txf(p.x, p.y, p.z) }
+    }
+
+    private fun buildWheel(cx: Float, cy: Float, cz: Float, r: Float, w: Float, steer: Float, spin: Float) {
+        val segs = 10
+        val halfW = w * 0.5f
+        val rimR = r * 0.54f
+        val cs = cos(steer); val ss = sin(steer)
+        fun wxf(lx: Float, ly: Float, lz: Float): V3 {
+            val rx = lx * cs + lz * ss
+            val rz = -lx * ss + lz * cs
+            return V3(cx + rx, cy + ly, cz + rz)
+        }
+        val tireDark = 0xFF16181C.toInt()
+        val tireLight = 0xFF252930.toInt()
+        val rimSilver = 0xFFA4ADB8.toInt()
+        val rimDark = 0xFF565E68.toInt()
+        val isLeft = cx < 0f
+        val outerX = if (isLeft) -halfW else halfW
+        val innerX = -outerX
+
+        for (i in 0 until segs) {
+            val a0 = spin + (i * 2 * PI / segs).toFloat()
+            val a1 = spin + ((i + 1) * 2 * PI / segs).toFloat()
+            val y0 = sin(a0); val z0 = cos(a0)
+            val y1 = sin(a1); val z1 = cos(a1)
+            vehicleFaces.add(Face(arrayOf(
+                wxf(innerX, y0 * r, z0 * r),
+                wxf(outerX, y0 * r, z0 * r),
+                wxf(outerX, y1 * r, z1 * r),
+                wxf(innerX, y1 * r, z1 * r)
+            ), if ((i and 1) == 0) tireDark else tireLight))
+            vehicleFaces.add(Face(arrayOf(
+                wxf(outerX, y0 * rimR, z0 * rimR),
+                wxf(outerX, y1 * rimR, z1 * rimR),
+                wxf(outerX, y1 * r, z1 * r),
+                wxf(outerX, y0 * r, z0 * r)
+            ), tireDark))
+            vehicleFaces.add(Face(arrayOf(
+                wxf(outerX + (if (isLeft) -0.01f else 0.01f), 0f, 0f),
+                wxf(outerX + (if (isLeft) -0.01f else 0.01f), y0 * rimR, z0 * rimR),
+                wxf(outerX + (if (isLeft) -0.01f else 0.01f), y1 * rimR, z1 * rimR)
+            ), if ((i and 1) == 0) rimSilver else rimDark))
+        }
+    }
+
+    // --- Primitive Geometry Helpers ---
+
+    private fun addBoxTransformed(
+        x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float,
+        col: Int, unlit: Boolean, xf: (V3) -> V3
+    ) {
+        val p000 = xf(V3(x0, y0, z0)); val p100 = xf(V3(x1, y0, z0))
+        val p110 = xf(V3(x1, y1, z0)); val p010 = xf(V3(x0, y1, z0))
+        val p001 = xf(V3(x0, y0, z1)); val p101 = xf(V3(x1, y0, z1))
+        val p111 = xf(V3(x1, y1, z1)); val p011 = xf(V3(x0, y1, z1))
+        vehicleFaces.add(Face(arrayOf(p001, p101, p111, p011), col, unlit))
+        vehicleFaces.add(Face(arrayOf(p100, p000, p010, p110), col, unlit))
+        vehicleFaces.add(Face(arrayOf(p011, p111, p110, p010), col, unlit))
+        vehicleFaces.add(Face(arrayOf(p000, p100, p101, p001), col, unlit))
+        vehicleFaces.add(Face(arrayOf(p000, p001, p011, p010), col, unlit))
+        vehicleFaces.add(Face(arrayOf(p101, p100, p110, p111), col, unlit))
+    }
+
+    private fun addFrustum(
+        frontX: Float, backX: Float, y0: Float, y1: Float, zFront: Float, zBack: Float,
+        col: Int, xf: (V3) -> V3
+    ) {
+        val flb = xf(V3(-frontX, y0, zFront)); val frb = xf(V3(frontX, y0, zFront))
+        val flt = xf(V3(-frontX, y1, zFront)); val frt = xf(V3(frontX, y1, zFront))
+        val blb = xf(V3(-backX, y0, zBack));   val brb = xf(V3(backX, y0, zBack))
+        val blt = xf(V3(-backX, y1, zBack));   val brt = xf(V3(backX, y1, zBack))
+        vehicleFaces.add(Face(arrayOf(flt, frt, brt, blt), col))
+        vehicleFaces.add(Face(arrayOf(blb, flb, flt, blt), col))
+        vehicleFaces.add(Face(arrayOf(frb, brb, brt, frt), col))
+        vehicleFaces.add(Face(arrayOf(flb, frb, frt, flt), col))
+    }
+
+    private fun addFenderFlare(
+        xIn: Float, xOut: Float, zCenter: Float, halfW: Float, yTop: Float, yBot: Float,
+        col: Int, xf: (V3) -> V3
+    ) {
+        val zF = zCenter + halfW; val zB = zCenter - halfW
+        val zFt = zCenter + halfW * 0.62f; val zBt = zCenter - halfW * 0.62f
+        val topInF = xf(V3(xIn, yTop, zFt)); val topInB = xf(V3(xIn, yTop, zBt))
+        val topOutF = xf(V3(xOut, yTop - 0.03f, zFt)); val topOutB = xf(V3(xOut, yTop - 0.03f, zBt))
+        val botInF = xf(V3(xIn, yBot, zF)); val botOutF = xf(V3(xOut, yBot, zF))
+        val botInB = xf(V3(xIn, yBot, zB)); val botOutB = xf(V3(xOut, yBot, zB))
+        vehicleFaces.add(Face(arrayOf(topInB, topInF, topOutF, topOutB), col))
+        vehicleFaces.add(Face(arrayOf(topInF, botInF, botOutF, topOutF), col))
+        vehicleFaces.add(Face(arrayOf(botInB, topInB, topOutB, botOutB), col))
+    }
+
+    private fun addSlantedWindshield(
+        xHalf: Float, yBot: Float, yTop: Float, zBot: Float, zTop: Float,
+        frameCol: Int, glassCol: Int, xf: (V3) -> V3
+    ) {
+        val bl = xf(V3(-xHalf, yBot, zBot)); val br = xf(V3(xHalf, yBot, zBot))
+        val tr = xf(V3(xHalf, yTop, zTop));  val tl = xf(V3(-xHalf, yTop, zTop))
+        vehicleFaces.add(Face(arrayOf(bl, br, tr, tl), frameCol))
+        val gx = xHalf - 0.09f
+        val gbl = xf(V3(-gx, yBot + 0.08f, zBot + 0.015f))
+        val gbr = xf(V3(gx, yBot + 0.08f, zBot + 0.015f))
+        val gtr = xf(V3(gx, yTop - 0.07f, zTop + 0.015f))
+        val gtl = xf(V3(-gx, yTop - 0.07f, zTop + 0.015f))
+        vehicleFaces.add(Face(arrayOf(gbl, gbr, gtr, gtl), glassCol, alpha = 225))
+    }
+
+    private fun addOctagonZ(cx: Float, cy: Float, cz: Float, r: Float, col: Int, unlit: Boolean, xf: (V3) -> V3) {
+        val pts = Array(8) { i ->
+            val a = (i * PI / 4.0).toFloat()
+            xf(V3(cx + cos(a) * r, cy + sin(a) * r, cz))
+        }
+        vehicleFaces.add(Face(pts, col, unlit))
     }
 
     private fun shadeColor(color: Int, factor: Float): Int {
