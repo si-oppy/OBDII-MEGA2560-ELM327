@@ -32,7 +32,7 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
     private var manualPassenger = false
     private var manualTailgate = false
     private var manualSteer = 0f // -1..+1
-    private var previewDrive = false
+    private var previewMode = 0 // 0=Off, 1=Idle + Smoke, 2=Drive + Dust
 
     private var previewTime = 0.0
     private var lastHeadDeg = Double.NaN
@@ -105,9 +105,10 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
 
         val headRow = act.hbox()
         headRow.add(act.text("VEHICLE MIRROR & TEST", 12f, C.DIM, bold = true).apply { letterSpacing = 0.08f }, 0, WRAP, 1f)
-        previewChip = headRow.add(act.chip("Preview Drive") {
-            previewDrive = !previewDrive
+        previewChip = headRow.add(act.chip("Preview: Off") {
+            previewMode = (previewMode + 1) % 3
             refreshChips()
+            onTick()
         }, WRAP, WRAP)
         card.add(headRow, bottom = 8)
 
@@ -201,7 +202,7 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
 
         card.add(
             act.text(
-                "3D pixel-art 2015 Jeep Wrangler JK Sahara reacts live to speed, RPM, steering, wipers, doors, rear glass/tailgate, lights, reverse & G-force.",
+                "64-angle pixel-art 2015 Jeep Wrangler JK Sahara syncs live to speed, RPM, idle exhaust, road dust, steering, wipers, doors, tailgate, lights, reverse & braking G-force.",
                 12f, C.DIM
             ),
             top = 10
@@ -218,7 +219,12 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
     private fun refreshChips() {
         if (!controlsBuilt) return
         styleChip(orbitChip, view3d.autoOrbit)
-        styleChip(previewChip, previewDrive, C.GOOD)
+        previewChip.text = when (previewMode) {
+            1 -> "Preview: Idle"
+            2 -> "Preview: Drive"
+            else -> "Preview: Off"
+        }
+        styleChip(previewChip, previewMode > 0, if (previewMode == 1) C.BLUE else C.GOOD)
         styleChip(hlChip, view3d.headlightsOn || manualHeadlights)
         styleChip(hbChip, view3d.highBeamsOn || manualHighBeams, C.BLUE)
         styleChip(brkChip, view3d.brakeOn || manualBrake, C.BAD)
@@ -236,9 +242,9 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
         styleChip(gateChip, view3d.tailgateOpen)
         styleChip(allDoorChip, view3d.doorFLOpen && view3d.doorFROpen && view3d.tailgateOpen)
 
-        val deg = (view3d.steerTarget * 32f).roundToInt()
+        val deg = (view3d.steerTarget * 28f).roundToInt()
         steerLabel.text = "${deg}°"
-        if (!steerBar.isPressed) steerBar.progress = (deg + 32).coerceIn(0, 64)
+        if (!steerBar.isPressed) steerBar.progress = ((view3d.steerTarget * 32f).roundToInt() + 32).coerceIn(0, 64)
     }
 
     private fun sensorVal(p: Profile, directKey: String, vararg nameTokens: String): Double? {
@@ -265,8 +271,9 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
         var previewBrake = false
         var previewSteer = 0f
 
+        var autoBrake = false
         if (connected) {
-            previewDrive = false
+            previewMode = 0
             val spd = Live.values["X:SPEED"] ?: Live.values["010D"] ?: 0.0
             val rpm = Live.values["010C"] ?: 0.0
             val thr = Live.values["0111"] ?: 0.0
@@ -279,6 +286,7 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
             view3d.throttlePct = thr
             view3d.coolantC = cool
             view3d.accelG = acc
+            autoBrake = spd > 3.0 && acc < -0.14
             view3d.gearText = when {
                 gearVal == null || gearVal.isNaN() -> "–"
                 gearVal >= 10 -> "${(gearVal - 10).toInt()}L"
@@ -310,7 +318,16 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
                     lastHeadDeg = Double.NaN
                 }
             }
-        } else if (previewDrive) {
+        } else if (previewMode == 1) {
+            previewTime += 0.3
+            view3d.speedKph = 0.0
+            view3d.rpm = 720.0 + sin(previewTime * 0.9) * 35.0
+            view3d.throttlePct = 0.0
+            view3d.coolantC = 89.0
+            view3d.accelG = 0.0
+            view3d.gearText = if (manualReverse) "R" else "P"
+            previewSteer = (sin(previewTime * 0.45) * 0.85).toFloat()
+        } else if (previewMode == 2) {
             previewTime += 0.3
             val wave = sin(previewTime * 0.45)
             val turnWave = sin(previewTime * 0.35)
@@ -321,7 +338,7 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
             view3d.accelG = cos(previewTime * 0.45) * 0.24
             view3d.gearText = if (view3d.speedKph > 55) "4" else "3"
             previewSteer = turnWave.toFloat()
-            previewBrake = view3d.accelG < -0.08
+            previewBrake = view3d.accelG < -0.14
             previewBlinkL = turnWave < -0.45
             previewBlinkR = turnWave > 0.45
         } else {
@@ -336,16 +353,17 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
         // Merge manual overrides with live CAN / Arduino / Preview signals
         view3d.steerTarget = when {
             abs(manualSteer) > 0.02f -> manualSteer
-            previewDrive -> previewSteer
+            previewMode > 0 -> previewSteer
             else -> derivedSteer
         }
 
         val sensorWiper = (sensorVal(p, "S:WIPERS", "wiper") ?: sensorVal(p, "S:WIPER", "wiper") ?: 0.0).roundToInt().coerceIn(0, 2)
-        view3d.wiperMode = if (manualWiperMode > 0) manualWiperMode else if (previewDrive) 1 else sensorWiper
+        view3d.wiperMode = if (manualWiperMode > 0) manualWiperMode else if (previewMode == 2) 1 else sensorWiper
 
-        view3d.headlightsOn = manualHeadlights || previewDrive || sensorBool(p, "S:HEADLIGHTS", "headlight")
+        view3d.headlightsOn = manualHeadlights || (previewMode == 2) || sensorBool(p, "S:HEADLIGHTS", "headlight")
         view3d.highBeamsOn = manualHighBeams || sensorBool(p, "S:HIGHBEAMS", "high", "beam")
-        view3d.brakeOn = manualBrake || previewBrake || sensorBool(p, "S:BRAKE", "brake")
+        view3d.fogLightsOn = sensorBool(p, "S:FOG", "fog")
+        view3d.brakeOn = manualBrake || previewBrake || autoBrake || sensorBool(p, "S:BRAKE", "brake")
         view3d.hazardsOn = manualHazards || sensorBool(p, "S:HAZARDS", "hazard")
         view3d.blinkLeftOn = manualBlinkL || previewBlinkL || sensorBool(p, "S:BLINK_L", "left", "turn")
         view3d.blinkRightOn = manualBlinkR || previewBlinkR || sensorBool(p, "S:BLINK_R", "right", "turn")
@@ -354,6 +372,8 @@ class Vehicle3DPanel(act: MainActivity) : Panel(act) {
         view3d.doorFLOpen = manualDriver || sensorBool(p, "S:DOOR_FL", "door", "fl") || sensorBool(p, "S:DOOR_FL", "driver", "door")
         view3d.doorFROpen = manualPassenger || sensorBool(p, "S:DOOR_FR", "door", "fr") || sensorBool(p, "S:DOOR_FR", "passenger", "door")
         view3d.tailgateOpen = manualTailgate || sensorBool(p, "S:DOOR_TAIL", "tailgate") || sensorBool(p, "S:DOOR_TAIL", "trunk")
+        view3d.rearGlassOpen = sensorBool(p, "S:DOOR_GLASS", "rear", "glass")
+        view3d.hoodOpen = sensorBool(p, "S:HOOD", "hood")
 
         view3d.refreshHud()
         refreshChips()

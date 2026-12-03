@@ -9,3 +9,8 @@ captures/
 *.apk
 *.aab
 .kotlin/
+tools/__pycache__/
+*.pyc
+2d sprites/archive/
+2d sprites/pixelforge/
+2d sprites/pixelforge_test_jeep.png
