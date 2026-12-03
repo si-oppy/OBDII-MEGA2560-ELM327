@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,22 +17,40 @@ android {
         versionName = (project.findProperty("appVersionName") as String?) ?: "2.0.0"
     }
 
+    // Release signing key lives outside the repo. Supply it via local.properties (gitignored)
+    // or environment variables (CI):
+    //   omnifarious.storeFile / OMNI_STORE_FILE        path to the keystore
+    //   omnifarious.storePassword / OMNI_STORE_PASSWORD
+    //   omnifarious.keyAlias / OMNI_KEY_ALIAS
+    //   omnifarious.keyPassword / OMNI_KEY_PASSWORD
+    // Without them, builds use the standard Android debug key (fine for contributors, but the
+    // APK cannot update an installed official build).
+    val localProps = Properties().apply {
+        rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }
+    fun signingValue(prop: String, env: String): String? =
+        (localProps.getProperty(prop) ?: System.getenv(env))?.takeIf { it.isNotBlank() }
+    val storePath = signingValue("omnifarious.storeFile", "OMNI_STORE_FILE")
+    val hasReleaseKey = storePath != null && file(storePath).exists()
+
     signingConfigs {
-        create("omnifarious") {
-            storeFile = file("omnifarious.keystore")
-            storePassword = "REMOVED"
-            keyAlias = "omnifarious"
-            keyPassword = "REMOVED"
+        if (hasReleaseKey) {
+            create("omnifarious") {
+                storeFile = file(storePath!!)
+                storePassword = signingValue("omnifarious.storePassword", "OMNI_STORE_PASSWORD")
+                keyAlias = signingValue("omnifarious.keyAlias", "OMNI_KEY_ALIAS")
+                keyPassword = signingValue("omnifarious.keyPassword", "OMNI_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("omnifarious")
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("omnifarious")
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("omnifarious")
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("omnifarious")
         }
     }
     compileOptions {

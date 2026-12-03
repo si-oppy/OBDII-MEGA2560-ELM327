@@ -4,11 +4,9 @@ import io.binnacle.obd.core.Derived
 import io.binnacle.obd.core.TripTracker
 import io.binnacle.obd.data.Profile
 import io.binnacle.obd.obd.*
-import io.binnacle.obd.ui.JeepMesh
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 class ObdTest {
     private val jk = Profile.wranglerJk2015Sahara().copy(id = 1)
@@ -102,30 +100,6 @@ class ObdTest {
         assertEquals(6, p.cylinders); assertEquals(3.21, p.finalDrive, 0.0)
     }
 
-    @Test fun jeep3dMeshAssetValid() {
-        val candidates = listOf(
-            File("app/src/main/assets/jeep3d/jeep_jk_sahara.j3d"),
-            File("src/main/assets/jeep3d/jeep_jk_sahara.j3d"),
-        )
-        val asset = candidates.firstOrNull { it.exists() }
-        assertNotNull("jeep_jk_sahara.j3d asset missing", asset)
-        val mesh = JeepMesh.parse(asset!!.readBytes())
-        val names = mesh.parts.map { it.name }.toSet()
-        val expected = setOf(
-            "body", "body_glass",
-            "door_fl", "door_fl_glass", "door_fr", "door_fr_glass",
-            "tailgate", "rear_glass", "rear_glass_pane",
-            "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
-            "wiper_l", "wiper_r", "steering_wheel"
-        )
-        assertTrue("Missing parts: ${expected - names}", names.containsAll(expected))
-        for (part in mesh.parts) {
-            assertTrue("Empty part ${part.name}", part.vertexCount > 0)
-            assertEquals("Non-triangle vertices in ${part.name}", 0, part.vertexCount % 3)
-            assertEquals(part.vertexCount * JeepMesh.FLOATS_PER_VERTEX, part.vertices.size)
-            assertTrue("Non-finite vertex in ${part.name}", part.vertices.all { it.isFinite() })
-        }
-    }
 }
 
 class NoSpacesTest {

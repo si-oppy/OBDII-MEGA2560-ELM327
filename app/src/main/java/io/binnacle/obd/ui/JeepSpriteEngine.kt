@@ -2,13 +2,8 @@ package io.binnacle.obd.ui
 
 import org.json.JSONObject
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.tan
 
 /** Complete snapshot of live vehicle telemetry & switches used to drive sprite animation. */
 data class VehicleVisualState(
@@ -17,6 +12,11 @@ data class VehicleVisualState(
     val throttlePct: Double = 0.0,
     val accelG: Double = 0.0,
     val coolantC: Double = 85.0,
+    val engineLoadPct: Double = 0.0,
+    val fuelPct: Double = -1.0,  // 0..100 when reported; < 0 disables low-fuel alert
+    val batteryV: Double = -1.0, // Volts when reported; < 0 disables low-battery alert
+    val milActive: Boolean = false,
+    val fourLoActive: Boolean = false,
     val tireDiameterIn: Double = 32.1,
     val gearText: String = "–",
     val steerTarget: Float = 0f, // -1..+1 (< -0.22 = LEFT turn, > +0.22 = RIGHT turn)
@@ -34,7 +34,7 @@ data class VehicleVisualState(
     val tailgateOpen: Boolean = false,
     val rearGlassOpen: Boolean = false,
     val hoodOpen: Boolean = false,
-    val bodyColor: Int = 0,      // 0 = Original Sahara Blue (#35557C)
+    val bodyColor: Int = 0,      // 0 = original Sahara Blue artwork
 )
 
 enum class MotionMode(val slug: String, val baseSlug: String) {
@@ -85,13 +85,32 @@ enum class OverlayKind {
     REVERSE_LIGHTS,
     BLINK_LEFT,
     BLINK_RIGHT,
+    OVERHEAT_STEAM,
+    COLD_EXHAUST,
+    HIGH_LOAD_EXHAUST,
+    FOUR_LO_DUST,
+    BADGE_MIL,
+    BADGE_LOW_FUEL,
+    BADGE_LOW_BATT;
+
+    /** Painted body panels that take the custom paint tint. */
+    val isPainted: Boolean
+        get() = this == DOOR_DRIVER_OPEN || this == DOOR_PASSENGER_OPEN ||
+            this == TAILGATE_OPEN || this == HOOD_OPEN
 }
+
+/**
+ * How an overlay combines with the base frame. Far-side doors swing open *behind* the body:
+ * their panel is drawn first, then an erase mask cuts the closed door out of the body.
+ */
+enum class OverlayLayer { BEHIND, ERASE, OVER }
 
 data class OverlaySpec(
     val kind: OverlayKind,
     val key: String,
     val phase: Int,
     val assetPath: String?,
+    val layer: OverlayLayer = OverlayLayer.OVER,
 )
 
 data class ResolvedSpriteFrame(
@@ -99,146 +118,97 @@ data class ResolvedSpriteFrame(
     val steerState: SteerState,
     val doorCombo: DoorCombo,
     val animPhase: Int,
-    val bodyBobY: Float,
+    /** Baked-in vertical body bounce of this frame in sprite pixels; overlays follow it. */
+    val bobPx: Int,
     val wiperPhase: Int,
     val wiperAngleNorm: Float,
     val blinkPulseOn: Boolean,
     val autoBrakeActive: Boolean,
     val baseAssetPath: String,
-    val doorComboMatchedBase: Boolean,
     val overlays: List<OverlaySpec>,
 )
 
-data class ProjectedPoint(
-    val sx: Float,
-    val sy: Float,
-    val depth: Float,
-    val scale: Float,
-)
-
-/** Parsed sprite asset catalog built by tools/sync_sprites_to_android.py. */
+/** Parsed sprite catalog written by tools/sync_approved_sprites.py. */
 class JeepSpriteManifest(
-    val tileWidth: Int = 256,
-    val tileHeight: Int = 192,
-    val cols: Int = 8,
-    val rows: Int = 8,
-    val angles: Int = 64,
-    val fovYDeg: Double = 21.5,
-    val camDist: Double = 8.35,
-    val pitchDeg: Double = 4.8,
-    val centerY: Double = 0.86,
-    val groundY: Int = 168,
+    val tileWidth: Int = 144,
+    val tileHeight: Int = 128,
     val base: Map<String, String> = emptyMap(),
-    val doors: Map<String, String> = emptyMap(),
-    val braking: Map<String, String> = emptyMap(),
     val lightOverlays: Map<String, String> = emptyMap(),
     val wiperOverlays: Map<String, String> = emptyMap(),
     val doorOverlays: Map<String, String> = emptyMap(),
+    val obdOverlays: Map<String, String> = emptyMap(),
+    val bobPx: Map<String, IntArray> = emptyMap(),
 ) {
-    data class BaseMatch(val assetPath: String, val doorMatched: Boolean)
-
-    fun resolveBaseAtlas(
-        doorCombo: DoorCombo,
-        motion: MotionMode,
-        steer: SteerState,
-        phase: Int,
-    ): BaseMatch {
+    /** Base frame for a pose. Falls back to center steering, then to the parked pose. */
+    fun resolveBase(motion: MotionMode, steer: SteerState, phase: Int): String {
         val ftag = "f${(phase.coerceIn(0, 3) + 1).toString().padStart(2, '0')}"
-
-        // 1. Exact rendered door-combo base atlas (when available in assets/jeep_sprites/doors/)
-        if (doorCombo != DoorCombo.CLOSED) {
-            val dCandidates = listOf(
-                "${doorCombo.slug}/${motion.slug}_${steer.slug}_$ftag",
-                "${doorCombo.slug}/${motion.baseSlug}_${steer.slug}_$ftag",
-                "${doorCombo.slug}/${motion.baseSlug}_center_$ftag",
-                "${doorCombo.slug}_${motion.baseSlug}_${steer.slug}_$ftag",
-                "${doorCombo.slug}_${motion.baseSlug}_center_$ftag",
-                "${doorCombo.slug}_off_center_f01",
-            )
-            for (k in dCandidates) {
-                doors[k]?.let { return BaseMatch(it, doorMatched = true) }
-            }
-        }
-
-        // 2. Dedicated braking base pose atlas (squat nose + brake discs/calipers) if present
         if (motion == MotionMode.BRAKING) {
-            val bCandidates = listOf(
-                "braking_${steer.slug}_$ftag",
-                "braking_center_$ftag",
-                "braking_${steer.slug}_f01",
-            )
-            for (k in bCandidates) {
-                braking[k]?.let { return BaseMatch(it, doorMatched = doorCombo == DoorCombo.CLOSED) }
-            }
+            // Dedicated braking poses ship once an approved braking batch exists
+            base["brake_${steer.slug}_$ftag"]?.let { return it }
         }
+        val m = motion.baseSlug
+        return base["${m}_${steer.slug}_$ftag"]
+            ?: base["${m}_center_$ftag"]
+            ?: base["off_${steer.slug}_f01"]
+            ?: base["off_center_f01"]
+            ?: "$ASSET_DIR/base/off_center_f01.png"
+    }
 
-        // 3. Approved bundled 27-atlas base matrix (off / idle / drive x left / center / right)
-        val motionKey = motion.baseSlug
-        val exactKey = "${motionKey}_${steer.slug}_$ftag"
-        base[exactKey]?.let { return BaseMatch(it, doorMatched = doorCombo == DoorCombo.CLOSED) }
-
-        val centerKey = "${motionKey}_center_$ftag"
-        base[centerKey]?.let { return BaseMatch(it, doorMatched = doorCombo == DoorCombo.CLOSED) }
-
-        val fallbackOff = base["off_${steer.slug}_f01"] ?: base["off_center_f01"] ?: "jeep_sprites/base/off_center_f01.png"
-        return BaseMatch(fallbackOff, doorMatched = doorCombo == DoorCombo.CLOSED)
+    /** Vertical pixel offset baked into a base frame, read from the manifest's bobPx table. */
+    fun bobFor(motion: MotionMode, phase: Int): Int {
+        if (motion == MotionMode.OFF) return 0
+        val table = (if (motion == MotionMode.BRAKING) bobPx["brake"] else null) ?: bobPx[motion.baseSlug]
+        return table?.getOrNull(phase.coerceIn(0, 3)) ?: 0
     }
 
     fun resolveLightOverlay(key: String): String? = lightOverlays[key]
-
-    fun resolveWiperOverlay(phase: Int): String? {
-        val p = phase.coerceIn(0, 3) + 1
-        return wiperOverlays["wiper_f0$p"] ?: wiperOverlays["wiper_f$p"]
-    }
-
+    fun resolveWiperOverlay(phase: Int): String? = wiperOverlays["wiper_f0${phase.coerceIn(0, 3) + 1}"]
     fun resolveDoorOverlay(key: String): String? = doorOverlays[key]
+    fun resolveObdOverlay(key: String): String? = obdOverlays[key]
 
     companion object {
+        const val ASSET_DIR = "jeep_sprites_iso"
+        const val ASSET_PATH = "$ASSET_DIR/manifest.json"
+
         private fun jsonToMap(obj: JSONObject?): Map<String, String> {
             if (obj == null) return emptyMap()
             val out = LinkedHashMap<String, String>(obj.length())
-            val it = obj.keys()
-            while (it.hasNext()) {
-                val k = it.next()
-                out[k] = obj.getString(k)
-            }
+            for (k in obj.keys()) out[k] = obj.getString(k)
             return out
         }
 
         fun parse(jsonText: String): JeepSpriteManifest {
             val root = JSONObject(jsonText)
-            val cam = root.optJSONObject("camera")
             val ov = root.optJSONObject("overlays")
+            val bob = LinkedHashMap<String, IntArray>()
+            root.optJSONObject("bobPx")?.let { b ->
+                for (k in b.keys()) {
+                    val arr = b.getJSONArray(k)
+                    bob[k] = IntArray(arr.length()) { arr.getInt(it) }
+                }
+            }
             return JeepSpriteManifest(
-                tileWidth = root.optInt("tileWidth", 256),
-                tileHeight = root.optInt("tileHeight", 192),
-                cols = root.optInt("cols", 8),
-                rows = root.optInt("rows", 8),
-                angles = root.optInt("angles", 64),
-                fovYDeg = cam?.optDouble("fovYDeg", 21.5) ?: 21.5,
-                camDist = cam?.optDouble("camDist", 8.35) ?: 8.35,
-                pitchDeg = cam?.optDouble("pitchDeg", 4.8) ?: 4.8,
-                centerY = cam?.optDouble("centerY", 0.86) ?: 0.86,
-                groundY = cam?.optInt("groundY", 168) ?: 168,
+                tileWidth = root.optInt("tileWidth", 144),
+                tileHeight = root.optInt("tileHeight", 128),
                 base = jsonToMap(root.optJSONObject("base")),
-                doors = jsonToMap(root.optJSONObject("doors")),
-                braking = jsonToMap(root.optJSONObject("braking")),
                 lightOverlays = jsonToMap(ov?.optJSONObject("lights")),
                 wiperOverlays = jsonToMap(ov?.optJSONObject("wipers")),
                 doorOverlays = jsonToMap(ov?.optJSONObject("doors")),
+                obdOverlays = jsonToMap(ov?.optJSONObject("obd")),
+                bobPx = bob,
             )
         }
     }
 }
 
 /**
- * Pure telemetry-to-sprite frame & overlay state machine.
- * Keeps all physics/clock calculations allocation-free and independent of Android Views.
+ * Pure telemetry-to-sprite frame & overlay state machine, independent of Android Views.
  */
 class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) {
     private var idleAccum = 0.0
     private var driveAccum = 0.0
-    private var wiperAccum = 0.0
+    private var vfxAccum = 0.0
+    private var alertClock = 0.0
     private var wiperAngleNorm = 0f // 0..1..0 continuous sweep
     private var wiperDir = 1
     private var blinkClock = 0.0
@@ -248,7 +218,8 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
     fun resetClocks() {
         idleAccum = 0.0
         driveAccum = 0.0
-        wiperAccum = 0.0
+        vfxAccum = 0.0
+        alertClock = 0.0
         wiperAngleNorm = 0f
         wiperDir = 1
         blinkClock = 0.0
@@ -259,21 +230,16 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
     fun step(dtSec: Double, state: VehicleVisualState): ResolvedSpriteFrame {
         val dt = dtSec.coerceIn(0.0, 0.25)
 
-        // 1. Steering state with clean hysteresis (prevents GPS heading flicker near +/-0.22)
+        // 1. Steering state with hysteresis (prevents GPS heading flicker near +/-0.22)
         latchedSteer = when (latchedSteer) {
             SteerState.LEFT -> if (state.steerTarget > -0.14f) SteerState.CENTER else SteerState.LEFT
             SteerState.RIGHT -> if (state.steerTarget < 0.14f) SteerState.CENTER else SteerState.RIGHT
-            SteerState.CENTER -> when {
-                state.steerTarget <= -0.22f -> SteerState.LEFT
-                state.steerTarget >= 0.22f -> SteerState.RIGHT
-                else -> SteerState.CENTER
-            }
+            SteerState.CENTER -> SteerState.CENTER
         }
-        // Re-check direct jump L<->R if huge steer flip occurred within 1 tick
         if (state.steerTarget <= -0.22f) latchedSteer = SteerState.LEFT
         if (state.steerTarget >= 0.22f) latchedSteer = SteerState.RIGHT
 
-        // 2. Operational motion mode (matches live speed, RPM, reverse gear, brake & accel-G)
+        // 2. Motion mode from speed, RPM, reverse gear, brake & accel-G
         val isReverse = state.reverseOn || state.gearText.equals("R", ignoreCase = true)
         val autoBrakeActive = state.speedKph > 3.0 && state.accelG < -0.14
         val brakingNow = state.brakeOn || autoBrakeActive
@@ -285,7 +251,7 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
             else -> MotionMode.OFF
         }
 
-        // 3. Telemetry-synced frame clock (OFF=0, IDLE=RPM-scaled exhaust, DRIVE=tire-speed wheel spin)
+        // 3. Telemetry-synced frame clock (OFF=still, IDLE=RPM-scaled, DRIVE=tire-speed wheel spin)
         val animPhase = when (motionMode) {
             MotionMode.OFF -> 0
             MotionMode.IDLE -> {
@@ -294,10 +260,8 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
                 idleAccum.toInt() and 3
             }
             MotionMode.DRIVE, MotionMode.BRAKING, MotionMode.REVERSE -> {
-                val tireD = state.tireDiameterIn.coerceIn(24.0, 44.0)
-                val circM = PI * tireD * 0.0254
+                val circM = PI * state.tireDiameterIn.coerceIn(24.0, 44.0) * 0.0254
                 val wheelRps = (state.speedKph / 3.6) / circM
-                // 5-spoke wheel repeats 5x/rev x 4 phases = 20 frames/rev
                 val driveFps = (wheelRps * 20.0).coerceIn(4.0, 32.0)
                 driveAccum += dt * driveFps
                 val rawPhase = driveAccum.toInt() and 3
@@ -305,18 +269,9 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
             }
         }
 
-        // Exact sprung-body bob matching render_jeep_v4_animations.py IDLE_PHASES & DRIVE_PHASES
-        val bodyBobY = when (motionMode) {
-            MotionMode.OFF -> 0f
-            MotionMode.IDLE -> IDLE_BOB_Y[animPhase]
-            MotionMode.DRIVE, MotionMode.BRAKING, MotionMode.REVERSE -> DRIVE_BOB_Y[animPhase]
-        }
-
-        // 4. Blinker / Hazard 1.5 Hz flash clock (instant ON when switch flipped)
+        // 4. Blinker / hazard 1.5 Hz flash (instantly ON when switched)
         val anyBlink = state.hazardsOn || state.blinkLeftOn || state.blinkRightOn
-        if (anyBlink && !prevAnyBlink) {
-            blinkClock = 0.0
-        }
+        if (anyBlink && !prevAnyBlink) blinkClock = 0.0
         prevAnyBlink = anyBlink
         val blinkPulseOn = if (anyBlink) {
             blinkClock = (blinkClock + dt) % BLINK_PERIOD_SEC
@@ -326,279 +281,131 @@ class JeepSpriteEngine(var manifest: JeepSpriteManifest = JeepSpriteManifest()) 
             false
         }
 
-        // 5. Windshield wiper sweep clock (0=off/park, 1=low 1.1Hz sweep, 2=high 2.2Hz sweep)
+        // 5. Wiper sweep (1=low, 2=high); parks smoothly when switched off
         if (state.wiperMode > 0) {
-            val sweepRate = if (state.wiperMode >= 2) 4.4 else 2.2 // full up+down phases per sec
+            val sweepRate = if (state.wiperMode >= 2) 4.4 else 2.2
             wiperAngleNorm += (wiperDir * dt * sweepRate).toFloat()
             if (wiperAngleNorm >= 1f) {
-                wiperAngleNorm = 1f
-                wiperDir = -1
+                wiperAngleNorm = 1f; wiperDir = -1
             } else if (wiperAngleNorm <= 0f) {
-                wiperAngleNorm = 0f
-                wiperDir = 1
+                wiperAngleNorm = 0f; wiperDir = 1
             }
-            wiperAccum += dt * (if (state.wiperMode >= 2) 9.0 else 4.5)
         } else if (wiperAngleNorm > 0f) {
             wiperAngleNorm = max(0f, wiperAngleNorm - (dt * 3.0).toFloat())
             wiperDir = 1
         }
         val wiperPhase = (wiperAngleNorm * 3.99f).toInt().coerceIn(0, 3)
 
-        // 6. Door combination & base + overlay resolution
-        val doorCombo = DoorCombo.fromFlags(state.doorFLOpen, state.doorFROpen, state.tailgateOpen)
-        val baseMatch = manifest.resolveBaseAtlas(doorCombo, motionMode, latchedSteer, animPhase)
+        vfxAccum += dt * 7.5
+        val vfxPhase = vfxAccum.toInt() and 3
+        val vfxTag = "f0${vfxPhase + 1}"
+        alertClock = (alertClock + dt) % 1.0
+        val alertPulseOn = alertClock < 0.72
 
-        val overlays = ArrayList<OverlaySpec>(8)
-        if (!baseMatch.doorMatched && doorCombo != DoorCombo.CLOSED) {
-            if (state.doorFLOpen) {
-                overlays += OverlaySpec(
-                    OverlayKind.DOOR_DRIVER_OPEN,
-                    "door_driver_open",
-                    0,
-                    manifest.resolveDoorOverlay("door_driver_open"),
-                )
-            }
-            if (state.doorFROpen) {
-                overlays += OverlaySpec(
-                    OverlayKind.DOOR_PASSENGER_OPEN,
-                    "door_passenger_open",
-                    0,
-                    manifest.resolveDoorOverlay("door_passenger_open"),
-                )
-            }
-            if (state.tailgateOpen) {
-                overlays += OverlaySpec(
-                    OverlayKind.TAILGATE_OPEN,
-                    "door_tailgate_open",
-                    0,
-                    manifest.resolveDoorOverlay("door_tailgate_open"),
-                )
-            }
+        // 6. Overlays, in draw order within each layer
+        val doorCombo = DoorCombo.fromFlags(state.doorFLOpen, state.doorFROpen, state.tailgateOpen)
+        val overlays = ArrayList<OverlaySpec>(16)
+        fun door(kind: OverlayKind, key: String, layer: OverlayLayer) {
+            overlays += OverlaySpec(kind, key, 0, manifest.resolveDoorOverlay(key), layer)
         }
-        if (state.rearGlassOpen) {
-            overlays += OverlaySpec(
-                OverlayKind.REAR_GLASS_OPEN,
-                "rear_glass_open",
-                0,
-                manifest.resolveDoorOverlay("rear_glass_open"),
-            )
+        if (state.doorFROpen) {
+            door(OverlayKind.DOOR_PASSENGER_OPEN, "door_passenger_behind", OverlayLayer.BEHIND)
+            door(OverlayKind.DOOR_PASSENGER_OPEN, "door_passenger_erase_mask", OverlayLayer.ERASE)
         }
-        if (state.hoodOpen) {
-            overlays += OverlaySpec(
-                OverlayKind.HOOD_OPEN,
-                "hood_open",
-                0,
-                manifest.resolveDoorOverlay("hood_open"),
-            )
+        if (state.tailgateOpen) {
+            door(OverlayKind.TAILGATE_OPEN, "door_tailgate_behind", OverlayLayer.BEHIND)
+            door(OverlayKind.TAILGATE_OPEN, "door_tailgate_erase_mask", OverlayLayer.ERASE)
+            door(OverlayKind.TAILGATE_OPEN, "door_tailgate_seam", OverlayLayer.OVER)
         }
+        if (state.rearGlassOpen) door(OverlayKind.REAR_GLASS_OPEN, "rear_glass_open", OverlayLayer.OVER)
+        if (state.hoodOpen) door(OverlayKind.HOOD_OPEN, "hood_open", OverlayLayer.OVER)
+        if (state.doorFLOpen) door(OverlayKind.DOOR_DRIVER_OPEN, "door_driver_open", OverlayLayer.OVER)
 
         if (state.wiperMode > 0 || wiperAngleNorm > 0.02f) {
             overlays += OverlaySpec(
-                OverlayKind.WIPERS,
-                "wiper_f0${wiperPhase + 1}",
-                wiperPhase,
-                manifest.resolveWiperOverlay(wiperPhase),
+                OverlayKind.WIPERS, "wiper_f0${wiperPhase + 1}", wiperPhase, manifest.resolveWiperOverlay(wiperPhase),
             )
         }
+        fun light(kind: OverlayKind, key: String) {
+            overlays += OverlaySpec(kind, key, 0, manifest.resolveLightOverlay(key))
+        }
+        if (state.highBeamsOn) light(OverlayKind.HEADLIGHTS_HIGH, "headlights_high")
+        else if (state.headlightsOn) light(OverlayKind.HEADLIGHTS_LOW, "headlights_low")
+        if (state.fogLightsOn) light(OverlayKind.FOG_LIGHTS, "fog_lights")
+        if (brakingNow) light(OverlayKind.BRAKE_LIGHTS, "brake_lights")
+        if (isReverse) light(OverlayKind.REVERSE_LIGHTS, "reverse_lights")
+        if ((state.blinkLeftOn || state.hazardsOn) && blinkPulseOn) light(OverlayKind.BLINK_LEFT, "blink_left")
+        if ((state.blinkRightOn || state.hazardsOn) && blinkPulseOn) light(OverlayKind.BLINK_RIGHT, "blink_right")
 
-        if (state.headlightsOn || state.highBeamsOn) {
-            val k = if (state.highBeamsOn) "headlights_high" else "headlights_low"
-            overlays += OverlaySpec(
-                if (state.highBeamsOn) OverlayKind.HEADLIGHTS_HIGH else OverlayKind.HEADLIGHTS_LOW,
-                k,
-                0,
-                manifest.resolveLightOverlay(k),
-            )
+        // 7. OBD-II effects & alert badges (drawn once approved art for them is synced)
+        fun obd(kind: OverlayKind, key: String, phase: Int = 0) {
+            overlays += OverlaySpec(kind, key, phase, manifest.resolveObdOverlay(key))
         }
-        if (state.fogLightsOn) {
-            overlays += OverlaySpec(
-                OverlayKind.FOG_LIGHTS,
-                "fog_lights",
-                0,
-                manifest.resolveLightOverlay("fog_lights"),
-            )
+        val engineOn = motionMode != MotionMode.OFF
+        val moving = motionMode == MotionMode.DRIVE || motionMode == MotionMode.REVERSE || motionMode == MotionMode.BRAKING
+        if (engineOn && state.coolantC < 50.0) obd(OverlayKind.COLD_EXHAUST, "cold_exhaust_$vfxTag", vfxPhase)
+        if (engineOn && (state.rpm >= 4500.0 || state.throttlePct >= 75.0 || state.engineLoadPct >= 80.0)) {
+            obd(OverlayKind.HIGH_LOAD_EXHAUST, "high_load_$vfxTag", vfxPhase)
         }
-        if (brakingNow) {
-            overlays += OverlaySpec(
-                OverlayKind.BRAKE_LIGHTS,
-                "brake_lights",
-                0,
-                manifest.resolveLightOverlay("brake_lights"),
-            )
-        }
-        if (isReverse) {
-            overlays += OverlaySpec(
-                OverlayKind.REVERSE_LIGHTS,
-                "reverse_lights",
-                0,
-                manifest.resolveLightOverlay("reverse_lights"),
-            )
-        }
-        if ((state.blinkLeftOn || state.hazardsOn) && blinkPulseOn) {
-            overlays += OverlaySpec(
-                OverlayKind.BLINK_LEFT,
-                "blink_left",
-                0,
-                manifest.resolveLightOverlay("blink_left"),
-            )
-        }
-        if ((state.blinkRightOn || state.hazardsOn) && blinkPulseOn) {
-            overlays += OverlaySpec(
-                OverlayKind.BLINK_RIGHT,
-                "blink_right",
-                0,
-                manifest.resolveLightOverlay("blink_right"),
-            )
-        }
+        if (state.coolantC >= 105.0) obd(OverlayKind.OVERHEAT_STEAM, "overheat_$vfxTag", vfxPhase)
+        val fourLoNow = state.fourLoActive || state.gearText.endsWith("L", ignoreCase = true)
+        if (moving && fourLoNow) obd(OverlayKind.FOUR_LO_DUST, "four_lo_f0${animPhase + 1}", animPhase)
+        if (state.milActive && alertPulseOn) obd(OverlayKind.BADGE_MIL, "badge_mil")
+        if (state.fuelPct in 0.0..15.0 && alertPulseOn) obd(OverlayKind.BADGE_LOW_FUEL, "badge_low_fuel")
+        val lowBatt = state.batteryV > 0.0 &&
+            ((!engineOn && state.batteryV < 11.8) || (engineOn && state.batteryV < 12.6))
+        if (lowBatt && alertPulseOn) obd(OverlayKind.BADGE_LOW_BATT, "badge_low_batt")
 
         return ResolvedSpriteFrame(
             motionMode = motionMode,
             steerState = latchedSteer,
             doorCombo = doorCombo,
             animPhase = animPhase,
-            bodyBobY = bodyBobY,
+            bobPx = manifest.bobFor(motionMode, animPhase),
             wiperPhase = wiperPhase,
             wiperAngleNorm = wiperAngleNorm,
             blinkPulseOn = blinkPulseOn,
             autoBrakeActive = autoBrakeActive,
-            baseAssetPath = baseMatch.assetPath,
-            doorComboMatchedBase = baseMatch.doorMatched,
+            baseAssetPath = manifest.resolveBase(motionMode, latchedSteer, animPhase),
             overlays = overlays,
         )
     }
 
     companion object {
         const val BLINK_PERIOD_SEC = 0.666
-        private val IDLE_BOB_Y = floatArrayOf(+0.015f, 0f, -0.012f, 0f)
-        private val DRIVE_BOB_Y = floatArrayOf(0f, +0.018f, 0f, -0.014f)
 
-        // Exact 6 Sahara Blue palette entries from SAHARA_PALETTE_V4_VFX
-        val SAHARA_BLUE_COLORS = intArrayOf(
-            0xFF14233B.toInt(), // deep AO / seam
-            0xFF1E334F.toInt(), // deep shadow
-            0xFF294466.toInt(), // mid shadow
-            0xFF35557C.toInt(), // primary midtone
-            0xFF466B94.toInt(), // lit band
-            0xFF5A81AA.toInt(), // 1px top-edge bevel highlight
-        )
-        private val SHADE_RATIOS = floatArrayOf(0.40f, 0.56f, 0.74f, 1.00f, 1.24f, 1.46f)
+        /** Luma of the Sahara Blue midtone #365A7E, the reference shade for the tint ramp. */
+        private const val MID_LUMA = 0.299 * 0x36 + 0.587 * 0x5A + 0.114 * 0x7E
 
-        /** Map Vehicle3DView continuous camYaw (0..8 -> 0..360 deg) to nearest 64-angle sprite index. */
-        fun angleIndexFromCamYaw(camYaw: Float, totalAngles: Int = 64): Int {
-            val norm = ((camYaw / 8f) % 1f + 1f) % 1f
-            return (norm * totalAngles).roundToInt() % totalAngles
-        }
+        /**
+         * True for Sahara Blue body paint. The approved art uses ~16 slightly different blues, so this
+         * matches by hue instead of exact colors. Glass and trim are greyer (red/blue >= 0.57) and
+         * stay untouched, as do tires, chrome, lights and dust.
+         */
+        fun isBodyPaint(r: Int, g: Int, b: Int): Boolean =
+            b >= 45 && b - r >= 25 && r * 100 < b * 55 && g * 100 >= b * 55 && g * 100 <= b * 82
 
-        /** Compute deterministic ground_y vertical shift matching render_jeep_v4_animations/steering. */
-        fun computeGroundDyShift(angleIdx: Int, manifest: JeepSpriteManifest = JeepSpriteManifest()): Float {
-            val yawRad = -angleIdx * (5.625 * PI / 180.0)
-            val pitchRad = manifest.pitchDeg * PI / 180.0
-            val cy = cos(yawRad)
-            val sy = sin(yawRad)
-            val cp = cos(pitchRad)
-            val sp = sin(pitchRad)
-            val focal = 0.5 * manifest.tileHeight / tan((manifest.fovYDeg * 0.5) * PI / 180.0)
-
-            var maxSy = -1e9
-            val xs = doubleArrayOf(-0.66, 0.66)
-            val zs = doubleArrayOf(-0.95, 1.13)
-            for (wx in xs) {
-                for (wz in zs) {
-                    val z1 = -wx * sy + wz * cy
-                    val y0 = 0.0 - manifest.centerY
-                    val y2 = y0 * cp - z1 * sp
-                    val z2 = y0 * sp + z1 * cp - manifest.camDist
-                    val negZ = max(-z2, 0.25)
-                    val syScreen = manifest.tileHeight * 0.5 - focal * y2 / negZ
-                    if (syScreen > maxSy) maxSy = syScreen
-                }
-            }
-            // Tires sit slightly below axle center projection + 1px bottom outline
-            return (manifest.groundY - (maxSy + 1.0)).toFloat()
-        }
-
-        /** Return true when a vehicle-space outward normal faces toward the camera at angleIdx. */
-        fun isFacingCamera(nx: Float, ny: Float, nz: Float, angleIdx: Int, minDot: Float = -0.08f): Boolean {
-            val yawRad = -angleIdx * (5.625 * PI / 180.0)
-            val pitchRad = 4.8 * PI / 180.0
-            val cy = cos(yawRad)
-            val sy = sin(yawRad)
-            val cp = cos(pitchRad)
-            val sp = sin(pitchRad)
-            val z1 = -nx * sy + nz * cy
-            val z2 = ny * sp + z1 * cp
-            // Camera sits at +Z in view space, looking down -Z
-            return z2 > minDot
-        }
-
-        /** Project a 3D vehicle-space point into the ground-locked 256x192 sprite grid. */
-        fun projectPoint(
-            wx: Float,
-            wy: Float,
-            wz: Float,
-            angleIdx: Int,
-            bobY: Float = 0f,
-            manifest: JeepSpriteManifest = JeepSpriteManifest(),
-        ): ProjectedPoint {
-            val yawRad = -angleIdx * (5.625 * PI / 180.0)
-            val pitchRad = manifest.pitchDeg * PI / 180.0
-            val cy = cos(yawRad)
-            val sy = sin(yawRad)
-            val cp = cos(pitchRad)
-            val sp = sin(pitchRad)
-
-            val y0 = (wy + bobY) - manifest.centerY
-            val x1 = wx * cy + wz * sy
-            val z1 = -wx * sy + wz * cy
-            val y2 = y0 * cp - z1 * sp
-            val z2 = y0 * sp + z1 * cp - manifest.camDist
-
-            val negZ = max(-z2, 0.25)
-            val focal = 0.5 * manifest.tileHeight / tan((manifest.fovYDeg * 0.5) * PI / 180.0)
-            val dyShift = computeGroundDyShift(angleIdx, manifest)
-            val sx = (manifest.tileWidth * 0.5 + focal * x1 / negZ).toFloat()
-            val syScreen = (manifest.tileHeight * 0.5 - focal * y2 / negZ).toFloat() + dyShift
-            return ProjectedPoint(sx = sx, sy = syScreen, depth = negZ.toFloat(), scale = (focal / negZ).toFloat())
-        }
-
-        /** Build a 6-tone paint replacement ramp for a target ARGB body color. */
-        fun buildTintRamp(bodyColor: Int): IntArray {
+        /** Map one body-paint pixel onto [bodyColor], keeping its shade relative to the midtone. */
+        fun tintPixel(argb: Int, bodyColor: Int): Int {
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            if (!isBodyPaint(r, g, b)) return argb
+            val f = (0.299 * r + 0.587 * g + 0.114 * b) / MID_LUMA
+            fun ch(t: Int): Int = (if (f <= 1.0) t * f else t + (255 - t) * ((f - 1.0) * 0.58))
+                .roundToInt().coerceIn(0, 255)
             val tr = (bodyColor ushr 16) and 0xFF
             val tg = (bodyColor ushr 8) and 0xFF
             val tb = bodyColor and 0xFF
-            return IntArray(6) { i ->
-                val f = SHADE_RATIOS[i]
-                val r = if (f <= 1f) (tr * f).roundToInt() else (tr + (255 - tr) * ((f - 1f) * 0.58f)).roundToInt()
-                val g = if (f <= 1f) (tg * f).roundToInt() else (tg + (255 - tg) * ((f - 1f) * 0.58f)).roundToInt()
-                val b = if (f <= 1f) (tb * f).roundToInt() else (tb + (255 - tb) * ((f - 1f) * 0.58f)).roundToInt()
-                (0xFF shl 24) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
-            }
+            return (argb and 0xFF000000.toInt()) or (ch(tr) shl 16) or (ch(tg) shl 8) or ch(tb)
         }
 
-        /**
-         * Recolor ONLY the 6 Sahara blue body colors while leaving tires, chrome, glass,
-         * lights, amber markers, taillights, smoke, and road dust 100% untouched.
-         */
+        /** Recolor only the body paint in place; bodyColor 0 keeps the original artwork. */
         fun recolorPixels(pixels: IntArray, bodyColor: Int) {
             if (bodyColor == 0) return
-            val ramp = buildTintRamp(bodyColor)
-            val c0 = SAHARA_BLUE_COLORS[0]
-            val c1 = SAHARA_BLUE_COLORS[1]
-            val c2 = SAHARA_BLUE_COLORS[2]
-            val c3 = SAHARA_BLUE_COLORS[3]
-            val c4 = SAHARA_BLUE_COLORS[4]
-            val c5 = SAHARA_BLUE_COLORS[5]
             for (i in pixels.indices) {
                 val p = pixels[i]
-                if ((p ushr 24) == 0) continue
-                when (p) {
-                    c0 -> pixels[i] = ramp[0]
-                    c1 -> pixels[i] = ramp[1]
-                    c2 -> pixels[i] = ramp[2]
-                    c3 -> pixels[i] = ramp[3]
-                    c4 -> pixels[i] = ramp[4]
-                    c5 -> pixels[i] = ramp[5]
-                }
+                if ((p ushr 24) != 0) pixels[i] = tintPixel(p, bodyColor)
             }
         }
     }

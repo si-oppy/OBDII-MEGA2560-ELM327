@@ -1,0 +1,88 @@
+{
+  "version": 3,
+  "style": "chibi_v2_isometric",
+  "tileWidth": 144,
+  "tileHeight": 128,
+  "cols": 1,
+  "rows": 1,
+  "angles": 1,
+  "base": {
+    "off_left_f01": "jeep_sprites_iso/base/off_left_f01.png",
+    "off_center_f01": "jeep_sprites_iso/base/off_center_f01.png",
+    "off_right_f01": "jeep_sprites_iso/base/off_right_f01.png",
+    "drive_center_f01": "jeep_sprites_iso/base/drive_center_f01.png",
+    "drive_center_f02": "jeep_sprites_iso/base/drive_center_f02.png",
+    "drive_center_f03": "jeep_sprites_iso/base/drive_center_f03.png",
+    "drive_center_f04": "jeep_sprites_iso/base/drive_center_f04.png",
+    "drive_left_f01": "jeep_sprites_iso/base/drive_left_f01.png",
+    "drive_left_f02": "jeep_sprites_iso/base/drive_left_f02.png",
+    "drive_left_f03": "jeep_sprites_iso/base/drive_left_f03.png",
+    "drive_left_f04": "jeep_sprites_iso/base/drive_left_f04.png",
+    "drive_right_f01": "jeep_sprites_iso/base/drive_right_f01.png",
+    "drive_right_f02": "jeep_sprites_iso/base/drive_right_f02.png",
+    "drive_right_f03": "jeep_sprites_iso/base/drive_right_f03.png",
+    "drive_right_f04": "jeep_sprites_iso/base/drive_right_f04.png",
+    "idle_center_f01": "jeep_sprites_iso/base/idle_center_f01.png",
+    "idle_center_f02": "jeep_sprites_iso/base/idle_center_f02.png",
+    "idle_center_f03": "jeep_sprites_iso/base/idle_center_f03.png",
+    "idle_center_f04": "jeep_sprites_iso/base/idle_center_f04.png",
+    "idle_left_f01": "jeep_sprites_iso/base/idle_left_f01.png",
+    "idle_left_f02": "jeep_sprites_iso/base/idle_left_f02.png",
+    "idle_left_f03": "jeep_sprites_iso/base/idle_left_f03.png",
+    "idle_left_f04": "jeep_sprites_iso/base/idle_left_f04.png",
+    "idle_right_f01": "jeep_sprites_iso/base/idle_right_f01.png",
+    "idle_right_f02": "jeep_sprites_iso/base/idle_right_f02.png",
+    "idle_right_f03": "jeep_sprites_iso/base/idle_right_f03.png",
+    "idle_right_f04": "jeep_sprites_iso/base/idle_right_f04.png"
+  },
+  "overlays": {
+    "lights": {
+      "headlights_low": "jeep_sprites_iso/overlays/lights/headlights_low.png",
+      "headlights_high": "jeep_sprites_iso/overlays/lights/headlights_high.png",
+      "fog_lights": "jeep_sprites_iso/overlays/lights/fog_lights.png",
+      "blink_left": "jeep_sprites_iso/overlays/lights/blink_left.png",
+      "blink_right": "jeep_sprites_iso/overlays/lights/blink_right.png",
+      "brake_lights": "jeep_sprites_iso/overlays/lights/brake_lights.png",
+      "reverse_lights": "jeep_sprites_iso/overlays/lights/reverse_lights.png"
+    },
+    "wipers": {
+      "wiper_f01": "jeep_sprites_iso/overlays/wipers/wiper_f01.png",
+      "wiper_f02": "jeep_sprites_iso/overlays/wipers/wiper_f02.png",
+      "wiper_f03": "jeep_sprites_iso/overlays/wipers/wiper_f03.png",
+      "wiper_f04": "jeep_sprites_iso/overlays/wipers/wiper_f04.png"
+    },
+    "doors": {
+      "door_driver_open": "jeep_sprites_iso/overlays/doors/door_driver_open.png",
+      "door_passenger_behind": "jeep_sprites_iso/overlays/doors/door_passenger_behind.png",
+      "door_tailgate_behind": "jeep_sprites_iso/overlays/doors/door_tailgate_behind.png",
+      "door_tailgate_seam": "jeep_sprites_iso/overlays/doors/door_tailgate_seam.png",
+      "hood_open": "jeep_sprites_iso/overlays/doors/hood_open.png",
+      "rear_glass_open": "jeep_sprites_iso/overlays/doors/rear_glass_open.png",
+      "door_passenger_erase_mask": "jeep_sprites_iso/overlays/doors/door_passenger_erase_mask.png",
+      "door_tailgate_erase_mask": "jeep_sprites_iso/overlays/doors/door_tailgate_erase_mask.png"
+    },
+    "obd": {}
+  },
+  "bobPx": {
+    "drive": [
+      0,
+      -1,
+      0,
+      0
+    ],
+    "idle": [
+      0,
+      -1,
+      0,
+      0
+    ]
+  },
+  "sourceBatches": [
+    "01_chibi_v2_batch1_steering_APPROVED",
+    "02_chibi_v2_batch2_driving_APPROVED",
+    "03_chibi_v2_batch3_doors_APPROVED",
+    "04_chibi_v2_batch4_lights_blinkers_APPROVED",
+    "05_chibi_v2_batch5_idle_exhaust_APPROVED",
+    "06_chibi_v2_batch6_wipers_APPROVED"
+  ]
+}

@@ -3,16 +3,13 @@ package io.binnacle.obd.ui
 import android.content.Context
 import android.graphics.*
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import kotlin.math.*
 
 /**
- * Transparent 64-angle true pixel-art 2015 Jeep Wrangler JK Sahara view driven live by
- * OBD-II / CAN / GPS telemetry via [JeepSpriteEngine] and [JeepSpriteRenderer].
- * Keeps the legacy [JeepMesh]/[JeepGlRenderer] classes intact in the project for asset tests
- * while rendering crisp 256x192 pixel-art atlases with nearest-neighbor scaling.
+ * Pixel-art 2015 Jeep Wrangler JK Sahara view driven live by OBD-II / CAN / GPS telemetry
+ * via [JeepSpriteEngine] and [JeepSpriteRenderer], with a telemetry HUD on top.
  */
 class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
 
@@ -29,6 +26,11 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
     @Volatile var throttlePct: Double = 0.0
     @Volatile var accelG: Double = 0.0
     @Volatile var coolantC: Double = 85.0
+    @Volatile var engineLoadPct: Double = 0.0
+    @Volatile var fuelPct: Double = -1.0
+    @Volatile var batteryV: Double = -1.0
+    @Volatile var milActive: Boolean = false
+    @Volatile var fourLoActive: Boolean = false
     @Volatile var gearText: String = "–"
     @Volatile var steerTarget: Float = 0f // -1..+1 (< -0.22 = LEFT, > +0.22 = RIGHT)
     @Volatile var wiperMode: Int = 0      // 0=off, 1=low, 2=high
@@ -44,28 +46,12 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
 
     @Volatile var doorFLOpen: Boolean = false
     @Volatile var doorFROpen: Boolean = false
-    @Volatile var doorRLOpen: Boolean = false
-    @Volatile var doorRROpen: Boolean = false
     @Volatile var tailgateOpen: Boolean = false
     @Volatile var rearGlassOpen: Boolean = false
     @Volatile var hoodOpen: Boolean = false
 
-    @Volatile var autoOrbit: Boolean = false
-
-    // --- Camera state (0..8 continuous index -> 0..63 sprite angles; 0=Front, 1=45 FL, 2=Left, 4=Rear, 6=Right) ---
-    @Volatile var camYaw: Float = 1.0f
-    @Volatile var camPitch: Float = 0.21f
-    @Volatile private var targetAngle: Float? = null
-    @Volatile private var targetPitch: Float? = null
-
-    private var lastTouchX = 0f
-    private var lastTouchY = 0f
-    private var lastTapTs = 0L
-
-    private val spriteEngine = JeepSpriteEngine()
-    private val spriteRenderer = JeepSpriteRenderer(ctx).also {
-        spriteEngine.manifest = it.manifest
-    }
+    private val spriteRenderer = JeepSpriteRenderer(ctx)
+    private val spriteEngine = JeepSpriteEngine(spriteRenderer.manifest)
 
     @Volatile private var lastResolved: ResolvedSpriteFrame? = null
     @Volatile private var animActive = true
@@ -75,19 +61,8 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
-        spriteRenderer.setOnAtlasLoadedListener {
-            spriteView.postInvalidate()
-        }
         addView(spriteView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
         addView(hudView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-    }
-
-    /** Sets turntable preset by angle index (0=Front, 1=FL 3/4, 2=Left, 4=Rear, 6=Right, 7=FR 3/4). */
-    fun setCameraPreset(angleIndex: Float, pitch: Float = 0.21f) {
-        autoOrbit = false
-        targetAngle = ((angleIndex % 8f) + 8f) % 8f
-        targetPitch = pitch.coerceIn(0.03f, 0.62f)
-        spriteView.postInvalidateOnAnimation()
     }
 
     fun startAnim() {
@@ -111,64 +86,8 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
 
     override fun onDetachedFromWindow() {
         stopAnim()
+        spriteRenderer.release()
         super.onDetachedFromWindow()
-    }
-
-    override fun onTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                lastTouchX = ev.x
-                lastTouchY = ev.y
-                autoOrbit = false
-                targetAngle = null
-                targetPitch = null
-                val now = System.currentTimeMillis()
-                if (now - lastTapTs < 280) setCameraPreset(1.0f, 0.21f)
-                lastTapTs = now
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = ev.x - lastTouchX
-                val dy = ev.y - lastTouchY
-                lastTouchX = ev.x
-                lastTouchY = ev.y
-                camYaw = ((camYaw + dx / (width.coerceAtLeast(1) * 0.14f)) % 8f + 8f) % 8f
-                camPitch = (camPitch + dy / (height.coerceAtLeast(1) * 0.85f)).coerceIn(0.03f, 0.62f)
-                spriteView.invalidate()
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
-        }
-        return super.onTouchEvent(ev)
-    }
-
-    private fun stepCamera(dt: Float) {
-        if (autoOrbit) {
-            camYaw = (camYaw + dt * 1.15f) % 8f
-            return
-        }
-        targetAngle?.let { ta ->
-            var diff = ta - camYaw
-            if (diff > 4f) diff -= 8f
-            if (diff < -4f) diff += 8f
-            camYaw = ((camYaw + diff * min(1f, dt * 10f)) % 8f + 8f) % 8f
-            if (abs(diff) < 0.015f) {
-                camYaw = ta
-                targetAngle = null
-            }
-        }
-        targetPitch?.let { tp ->
-            val diff = tp - camPitch
-            camPitch += diff * min(1f, dt * 10f)
-            if (abs(diff) < 0.008f) {
-                camPitch = tp
-                targetPitch = null
-            }
-        }
     }
 
     private fun snapshotState(): VehicleVisualState = VehicleVisualState(
@@ -177,6 +96,11 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
         throttlePct = throttlePct,
         accelG = accelG,
         coolantC = coolantC,
+        engineLoadPct = engineLoadPct,
+        fuelPct = fuelPct,
+        batteryV = batteryV,
+        milActive = milActive,
+        fourLoActive = fourLoActive,
         tireDiameterIn = tireDiameterIn,
         gearText = gearText,
         steerTarget = steerTarget,
@@ -211,13 +135,10 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
             val dt = ((nowNs - lastNs) / 1e9).coerceIn(0.001, 0.05)
             lastNs = nowNs
 
-            stepCamera(dt.toFloat())
             val state = snapshotState()
             val resolved = spriteEngine.step(dt, state)
             lastResolved = resolved
-            val angleIdx = JeepSpriteEngine.angleIndexFromCamYaw(camYaw, spriteRenderer.manifest.angles)
-
-            spriteRenderer.draw(c, width, height, angleIdx, resolved, state.bodyColor)
+            spriteRenderer.draw(c, width, height, resolved, state.bodyColor)
 
             hudAccum += dt.toFloat()
             if (hudAccum >= 0.12f) {
@@ -269,17 +190,23 @@ class Vehicle3DView(ctx: Context) : FrameLayout(ctx) {
             hudText.color = if (coolantC > 108.0) C.BAD else C.TEXT
             c.drawText("$cool  ·  $gStr", w - pad - 10 * d, y, hudText)
 
-            hudDim.textAlign = Paint.Align.LEFT
-            c.drawText("Drag to orbit 360° (64 angles) · Double-tap to reset", pad + 4 * d, h - 8 * d, hudDim)
 
             lastResolved?.let { res ->
-                val parts = ArrayList<String>(3)
+                val parts = ArrayList<String>(6)
                 parts += res.motionMode.name
                 if (res.steerState != SteerState.CENTER) {
                     val deg = abs((steerTarget * 28f).roundToInt()).coerceAtLeast(1)
                     parts += if (res.steerState == SteerState.LEFT) "L$deg°" else "R$deg°"
                 }
                 if (res.doorCombo != DoorCombo.CLOSED) parts += res.doorCombo.slug.uppercase()
+                if (hoodOpen) parts += "HOOD"
+                if (rearGlassOpen) parts += "GLASS"
+                if (fourLoActive) parts += "4LO"
+                if (coolantC >= 105.0) parts += "HOT"
+                if (milActive) parts += "MIL"
+                if (fuelPct in 0.0..15.0) parts += "LOW FUEL"
+                val engineOn = res.motionMode != MotionMode.OFF
+                if (batteryV > 0.0 && batteryV < (if (engineOn) 12.6 else 11.8)) parts += "LOW BATT"
                 hudDim.textAlign = Paint.Align.RIGHT
                 c.drawText(parts.joinToString(" · "), w - pad - 4 * d, h - 8 * d, hudDim)
             }
